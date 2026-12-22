@@ -1,0 +1,58 @@
+name: Dong ZIP 3 ban va tao Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "manifest.json"
+      - "*.js"
+      - "*.css"
+      - "*.md"
+      - "tests/**"
+      - "scripts/**"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+      - name: Test
+        run: node tests/test-addon.js
+      - name: Dong ZIP Chrome Edge CocCoc
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./manifest.json').version")
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          mkdir -p dist/pkg
+          cp *.js *.json *.css *.md dist/pkg/
+          mkdir -p dist/pkg/tests
+          cp tests/test-addon.js dist/pkg/tests/
+          node scripts/tao-icon.js dist/pkg
+          for p in manifest.json icons/icon16.png icons/icon32.png icons/icon48.png icons/icon128.png; do test -s dist/pkg/$p; done
+          grep -q "\"version\": \"$VER\"" dist/pkg/manifest.json
+          (cd dist/pkg && zip -qr ../His-L3-VDH-Tool-Chrome.zip .)
+          cp dist/His-L3-VDH-Tool-Chrome.zip dist/His-L3-VDH-Tool-Edge.zip
+          cp dist/His-L3-VDH-Tool-Chrome.zip dist/His-L3-VDH-Tool-CocCoc.zip
+          ls -lh dist/*.zip
+          sha256sum dist/*.zip
+      - name: Tao/cap nhat Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${VER%.0}-test"
+          NOTES="His L3 - VDH Tool $VER-test: Chrome (His-L3-VDH-Tool-Chrome.zip), Edge (His-L3-VDH-Tool-Edge.zip), Coc Coc (His-L3-VDH-Tool-CocCoc.zip). Ban test."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip --clobber
+          else
+            gh release create "$TAG" dist/*.zip --title "His L3 - VDH Tool $VER-test" --notes "$NOTES"
+          fi
