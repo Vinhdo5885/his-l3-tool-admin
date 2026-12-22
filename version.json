@@ -2,7 +2,7 @@
   "name": "His L3 - VDH Tool",
   "notes": "Bản test 0.51: thêm icon reload cạnh nút Tương tác thuốc. Phát hành công khai 3 bản Chrome/Edge/Cốc Cốc trên GitHub, addon tự check bản mới qua version.json. Giữ cặp đã có bỏ qua, form Lưu/Hủy về Thêm, gõ tên chạy chữ nhanh chọn mã VT, trùng tên phân biệt, icon copy hover 2 ô, tự Load DM, Tác dụng tối đa 200.",
   "releasedAt": "2026-12-22",
-  "sha256": "",
+  "sha256": "b353736a085d146a1b4b33578b388450c4fae02e32e858c50672f7e492aa2cdd",
   "version": "0.51.0",
   "zipUrl": "https://github.com/Vinhdo5885/his-l3-tool-admin/releases/latest/download/His-L3-VDH-Tool-Chrome.zip"
 }
