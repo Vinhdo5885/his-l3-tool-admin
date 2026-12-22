@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
+      - name: Tao icon
+        run: node scripts/tao-icon.js .
       - name: Test
         run: node tests/test-addon.js
       - name: Dong ZIP Chrome Edge CocCoc
