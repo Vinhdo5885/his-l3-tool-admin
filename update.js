@@ -3,7 +3,7 @@
 // đè lên globalThis mà không khai báo lại const ở phạm vi toàn cục.
 ;(function () {
 "use strict";
-const __hisL3ModuleVersion = "0.51.0";
+const __hisL3ModuleVersion = "0.67.0";
 const __hisL3Modules = globalThis.__hisL3VdhToolModules ||
   (globalThis.__hisL3VdhToolModules = {});
 if (__hisL3Modules.update === __hisL3ModuleVersion) return;

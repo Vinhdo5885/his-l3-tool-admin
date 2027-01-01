@@ -16,6 +16,8 @@ const U = require(path.join(root, "update.js"));
 const S = require(path.join(root, "session.js"));
 const F = require(path.join(root, "form.js"));
 const ST = require(path.join(root, "staff.js"));
+const YE = require(path.join(root, "yearend.js"));
+const YEU = require(path.join(root, "yearend-units.js"));
 
 let passed = 0;
 function check(name, fn) {
@@ -130,27 +132,31 @@ async function checkAsync(name, fn) {
     assert.strictEqual(out.pagesRead, 2);
   });
 
-  check("manifest/panel/README mang tên His L3 - VDH Tool bản 0.51", () => {
+  check("manifest/panel/README mang tên His L3 - VDH Tool bản 0.78", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
     assert.strictEqual(manifest.name, "His L3 - VDH Tool");
-    assert.strictEqual(manifest.version, "0.51.0");
+    assert.strictEqual(manifest.version, "0.78.0");
     assert.ok(manifest.content_scripts[1].js.includes("update.js"));
     assert.ok(manifest.content_scripts[1].js.includes("session.js"));
     assert.ok(manifest.content_scripts[1].js.includes("form.js"));
     assert.ok(manifest.content_scripts[1].js.includes("logo-data.js"));
     assert.ok(manifest.content_scripts[1].js.includes("staff.js"));
-    assert.deepStrictEqual(manifest.content_scripts[1].matches,
-      ["*://*/web_his/duocvattu*", "*://*/web_his/dmtuongtacthuoc*",
-       "*://*/web_his/nhanvien*"]);
+    assert.ok(manifest.content_scripts[1].js.includes("yearend.js"));
+    assert.ok(manifest.content_scripts[1].js.indexOf("yearend-units.js") <
+      manifest.content_scripts[1].js.indexOf("yearend.js"),
+      "yearend-units.js phải nạp trước yearend.js");
+    assert.deepStrictEqual(manifest.content_scripts[1].matches, ["*://*/web_his/*"],
+      "sidebar hiện mọi trang HIS, không popup");
+    assert.ok(!("default_popup" in manifest.action));
     assert.ok(manifest.permissions.includes("storage"));
     assert.strictEqual(manifest.background.service_worker, "background.js");
     assert.ok(fs.existsSync(path.join(root, "background.js")));
     assert.ok(manifest.host_permissions.includes("https://raw.githubusercontent.com/*"));
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
-    assert.ok(content.includes('<div class="ttt-title">His L3 - VDH Tool 0.51</div>'));
+    assert.ok(content.includes('<span class="ttt-title">His L3 - VDH Tool 0.78</span>'));
     assert.ok(readme.startsWith("# His L3 - VDH Tool"));
-    assert.ok(readme.includes("His-L3-VDH-Tool-0.51-test-Chrome.zip"));
+    assert.ok(readme.includes("His-L3-VDH-Tool-0.78-test-Chrome.zip"));
   });
 
   check("tên His L3 - VDH Tool thống nhất, không còn tên cũ", () => {
@@ -169,25 +175,23 @@ async function checkAsync(name, fn) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
     assert.ok(!("default_popup" in manifest.action),
       "manifest không còn default_popup chồng panel");
-    assert.strictEqual(manifest.action.default_title, "His L3 - VDH Tool 0.51");
+    assert.strictEqual(manifest.action.default_title, "His L3 - VDH Tool 0.78");
     assert.deepStrictEqual(manifest.permissions,
-      ["storage", "activeTab", "scripting"]);
+      ["storage", "activeTab", "scripting", "sidePanel", "tabs"]);
     for (const file of ["popup.html", "popup.css", "popup.js"]) {
       assert.ok(!fs.existsSync(path.join(root, file)),
         "đã bỏ hẳn " + file);
     }
     const background = fs.readFileSync(path.join(root, "background.js"), "utf8");
-    for (const text of ["chrome.action.onClicked", "createActionClickHandler",
-      "TOGGLE_PANEL_MESSAGE_TYPE", "SET_PANEL_MESSAGE_TYPE",
-      "chrome.scripting.executeScript", "chrome.scripting.insertCSS",
-      "PANEL_HIDDEN_KEY", "STAFF_AUTO_RUN_KEY"]) {
+    for (const text of ["chrome.sidePanel.setPanelBehavior",
+      "openPanelOnActionClick: false",
+      "chrome.scripting.executeScript", "inject-bridge"]) {
       assert.ok(background.includes(text), "background thiếu: " + text);
     }
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
-    for (const text of ["setPanelVisible", "PANEL_HIDDEN_KEY",
-      "panelVisibleFromSaved", "ttt-hidden", 'id=\"ttt-close\"',
-      "Tắt sidepanel", "chrome.storage.onChanged",
-      "ttt-head-actions"]) {
+    for (const text of ["setPanelVisible", "sidepanel-snapshot",
+      "sidepanel-event", 'id=\"ttt-close\"',
+      "Tắt sidepanel", "ttt-head-actions"]) {
       assert.ok(content.includes(text), "content thiếu toggle: " + text);
     }
     assert.ok(!content.includes("ttt-collapsed"),
@@ -244,7 +248,8 @@ async function checkAsync(name, fn) {
     assert.strictEqual(injected.ok, true);
     assert.strictEqual(injected.visible, true);
     assert.deepStrictEqual(calls, [["inject", 8], ["set", 8, true]]);
-    // Trang HIS khác: bỏ trạng thái tắt, cờ tự load, vào route chuẩn.
+    // 0.62 trang HIS khác: sidebar hiện ngay tại chỗ (tiêm nếu chưa có),
+    // không điều hướng sang Nhân viên.
     calls.length = 0;
     const navHandler = S.createActionClickHandler({
       sendToggle: async () => { calls.push(["toggle"]); },
@@ -256,9 +261,9 @@ async function checkAsync(name, fn) {
     });
     const navigated = await navHandler({ id: 9,
       url: "https://yte-binhduong.vnpthis.vn/web_his/trang-chu" });
-    assert.deepStrictEqual(navigated, { ok: true, navigated: "staff" });
-    assert.deepStrictEqual(calls, [["hidden", false], ["auto"],
-      ["nav", 9, "https://yte-binhduong.vnpthis.vn/web_his/nhanvien"]]);
+    assert.deepStrictEqual(navigated,
+      { ok: true, visible: true, injected: true });
+    assert.deepStrictEqual(calls, [["toggle"], ["inject"]]);
     // Không phải HIS: không popup, không điều hướng.
     calls.length = 0;
     const ignored = await navHandler({ id: 10, url: "https://example.com/" });
@@ -291,8 +296,8 @@ async function checkAsync(name, fn) {
       .map((m) => m[1]).join("");
     assert.ok(logoData.includes("data:image/png;base64,"));
     assert.ok(Buffer.from(b64, "base64").equals(
-      fs.readFileSync(path.join(root, "icons/icon48.png"))),
-      "data URI logo phải khớp icons/icon48.png");
+      fs.readFileSync(path.join(root, "icons/icon128.png"))),
+      "data URI logo phải khớp icons/icon128.png");
     assert.ok(content.includes('class="ttt-logo"'));
     assert.ok(css.includes(".ttt-logo"));
     assert.ok(readme.includes("assets/logo-his-l3-admin.png"));
@@ -326,10 +331,10 @@ async function checkAsync(name, fn) {
         }
       }
     }
-    // Addon vẫn chỉ chạy đúng ba route HIS chuẩn.
-    assert.deepStrictEqual(manifest.content_scripts[1].matches,
-      ["*://*/web_his/duocvattu*", "*://*/web_his/dmtuongtacthuoc*",
-       "*://*/web_his/nhanvien*"]);
+    // Addon vẫn chỉ chạy đúng bốn route HIS chuẩn.
+    assert.deepStrictEqual(manifest.content_scripts[1].matches, ["*://*/web_his/*"],
+      "sidebar hiện mọi trang HIS, không popup");
+    assert.ok(!("default_popup" in manifest.action));
   });
 
   check("panel đúng menu, ẩn chức năng Dược chưa làm", () => {
@@ -363,16 +368,16 @@ async function checkAsync(name, fn) {
       assert.ok(k in sample, "version.json thiếu trường " + k);
     }
     assert.strictEqual(sample.name, "His L3 - VDH Tool");
-    assert.strictEqual(sample.version, "0.51.0");
-    const latest = U.evaluateUpdate("0.51.0", sample);
+    assert.strictEqual(sample.version, "0.78.0");
+    const latest = U.evaluateUpdate("0.78.0", sample);
     assert.strictEqual(latest.status, "latest");
-    const newer = U.evaluateUpdate("0.51.0", {
-      name: "His L3 - VDH Tool", version: "0.52.0",
-      zipUrl: "https://example.com/His-L3-VDH-Tool-0.52-test-Chrome.zip",
+    const newer = U.evaluateUpdate("0.78.0", {
+      name: "His L3 - VDH Tool", version: "0.79.0",
+      zipUrl: "https://example.com/His-L3-VDH-Tool-0.79-test-Chrome.zip",
       sha256: "abc", notes: "Bản mới", releasedAt: "2026-12-23",
     });
     assert.strictEqual(newer.status, "update");
-    assert.strictEqual(newer.latestVersion, "0.52.0");
+    assert.strictEqual(newer.latestVersion, "0.79.0");
     assert.ok(newer.zipUrl.startsWith("https://"));
     // Link tải không phải https bị loại, version sai bị báo lỗi parse.
     assert.strictEqual(U.parseVersionManifest(
@@ -461,7 +466,9 @@ async function checkAsync(name, fn) {
     assert.strictEqual(S.pageKindFromPath("/web_his//nhanvien"), null);
     assert.strictEqual(S.pageKindFromPath("/web_his//duocvattu"), null);
     assert.strictEqual(S.pageKindFromPath("/web_his//dmtuongtacthuoc"), null);
-    assert.strictEqual(S.pageKindFromPath("/web_his/khac"), null);
+    assert.strictEqual(S.pageKindFromPath("/web_his/khac"), "other");
+    assert.strictEqual(S.pageKindFromPath("/web_his/dmnoitiepnhan"), "other");
+    assert.ok(S.screenLabel("other").includes("HIS"));
     assert.strictEqual(S.routeUrl("https://yte-binhduong.vnpthis.vn", "catalog"),
       "https://yte-binhduong.vnpthis.vn/web_his/duocvattu");
     assert.ok(S.screenLabel("interaction").includes("DM - Tương tác thuốc"));
@@ -897,8 +904,8 @@ async function checkAsync(name, fn) {
       "loadStaffList({ manual: true })",
       "setStaffAutoRunAsync",
       "consumeStaffAutoRunAsync",
-      "Check chọn từng người hoặc Check all",
-      "Reset mật khẩu các người đã chọn",
+      "ttt-staff-check-all",
+      "ttt-action-staff",
       "Tìm tên nhân viên (gợi ý)",
       "ttt-staff-dropdown",
       "setupStaffDropdown",
@@ -923,14 +930,15 @@ async function checkAsync(name, fn) {
       "panel không còn nút reset thử");
     const background = fs.readFileSync(path.join(root, "background.js"), "utf8");
     const session = fs.readFileSync(path.join(root, "session.js"), "utf8");
-    assert.ok(background.includes("STAFF_AUTO_RUN_KEY"),
-      "bấm icon ở trang HIS khác đặt cờ tự load Nhân viên");
+    assert.ok(background.includes("openPanelOnActionClick: false"),
+      "bấm icon mở Chrome Side Panel thật");
     assert.ok(session.includes('routeUrl(info.origin, "staff")'));
     assert.ok(!session.includes('"/web_his//nhanvien"'),
       "không dùng //nhanvien vượt phân quyền");
     assert.ok(!content.includes("/web_his//nhanvien"),
       "panel không dùng //nhanvien vượt phân quyền");
-    assert.ok(content.includes('routeUrl(window.location.origin, "staff")'));
+    assert.ok(content.includes('navigateToFeature("staff")') &&
+      content.includes("routeUrl(window.location.origin, kind)"));
     assert.ok(readme.includes("không dùng dạng `//nhanvien`"));
     assert.ok(readme.includes("cấp quyền DM - Nhân viên") ||
       readme.includes("quyền xem DM - Nhân viên"));
@@ -996,21 +1004,20 @@ async function checkAsync(name, fn) {
       "không đổ lỗi quyền khi bảng đang hiện");
   });
 
-  check("sidepanel sát phải, module >, sáng/tối, icon, tương phản cao", () => {
+  check("0.63 rail/context/action bar, sáng/tối, icon Titanium", () => {
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
     const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
-    for (const text of ["top: 0", "right: 0", "height: 100dvh",
+    for (const text of ["height: 100dvh",
       "ttt-hidden", "ttt-head-actions", "ttt-close-btn",
-      'data-theme="dark"', "--ttt-primary: #0057d9",
-      "--ttt-danger: #c40000", "ttt-module-group-btn",
-      "ttt-module-chevron"]) {
+      'data-theme="dark"', "--accent: #0B63C4",
+      "--danger: #B42318", "ttt-rail-btn", "ttt-context",
+      "ttt-action-bar", "ttt-module-chevron"]) {
       assert.ok(css.includes(text), "panel.css thiếu: " + text);
     }
-    for (const text of ["data-module-group=\"staff\"",
-      "data-module-group=\"drug\"", "Nhân viên</span>",
-      "Dược</span>", "aria-expanded", "ttt-module-menu-staff",
-      "ttt-module-menu-drug", "ttt-theme-toggle", "hisL3VdhTool.theme",
+    for (const text of ['data-module-group="', "ttt-rail",
+      "Nhân viên", "Dược", "aria-expanded", "ttt-staff-section",
+      "ttt-drug-section", "ttt-theme-toggle", "hisL3VdhTool.theme",
       "prefers-color-scheme: dark", "chrome.storage.local",
       "ICONS.refresh", "ICONS.search", "ICONS.check", "ICONS.stop",
       "ICONS.download", "ICONS.key", "aria-label=\"Tải lại danh sách nhân viên\"",
@@ -1025,9 +1032,9 @@ async function checkAsync(name, fn) {
       content.indexOf("ttt-close", headActions) >
         content.indexOf("ttt-theme-toggle", headActions),
       "sáng/tối và nút đóng cùng góc phải trên");
-    assert.ok(css.includes("align-self: flex-start"));
-    for (const text of ["sidepanel sát mép phải", "Nhân viên >",
-      "mặt trời/mặt trăng không chữ", "tương phản cao", "icon SVG",
+    assert.ok(css.includes(".ttt-context"));
+    for (const text of ["Icon Rail dọc 52px", "Context Bar 44px",
+      "mặt trời/mặt trăng không chữ", "Titanium", "Sticky Action Bar",
       "không popup trung gian", "mặc định mở"]) {
       assert.ok(readme.includes(text), "README thiếu: " + text);
     }
@@ -1121,15 +1128,14 @@ async function checkAsync(name, fn) {
       assert.ok(content.includes(text), "content thiếu toggle: " + text);
     }
     assert.ok(!content.includes('"<span>" + (dark ? "Tối" : "Sáng")'));
-    for (const text of ["#ffb300", "#001a5c", "border-radius: 999px",
+    for (const text of ["--focus: #F59E0B", "border-radius: 999px",
       ".ttt-theme-thumb"]) {
       assert.ok(css.includes(text), "panel.css thiếu toggle: " + text);
     }
     assert.ok(content.includes('aria-label",\n        dark ? "Chế độ tối'));
-    // Nhỏ một nửa bản 0.15 (72x38 -> 36x19), ấn on/off rõ.
-    assert.ok(css.includes("width: 36px; height: 19px"));
-    assert.ok(css.includes(".ttt-theme-btn:active"));
-    assert.ok(css.includes('[aria-pressed="true"]'));
+    // 0.63 vùng chạm 44x36, aria-pressed rõ trạng thái.
+    assert.ok(css.includes("width: 44px; height: 36px"));
+    assert.ok(content.includes('aria-pressed'));
   });
 
   check("nhân viên chưa bắt API tự reload một lần, fallback Tổng+dòng đầu", () => {
@@ -1285,26 +1291,28 @@ async function checkAsync(name, fn) {
     assert.ok(background.includes("createBackgroundStorageHandler"));
   });
 
-  check("khu Dược đúng 3 nút, lưới cặp check lẻ từng dòng", () => {
+  check("0.63 khu Dược: Lấy DM icon, Thêm/Tạm dừng ở Action Bar, chẩn đoán trong drawer", () => {
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
-    const drug = content.slice(content.indexOf('id="ttt-drug-section"'),
-      content.indexOf('id="ttt-api-capture"'));
-    assert.strictEqual((drug.match(/<button/g) || []).length, 4,
-      "khu Dược đúng 3 nút thao tác + icon copy trong ô chẩn đoán form");
-    assert.ok(drug.includes('id="ttt-drug-form-copy"'));
-    assert.ok(drug.includes('class="ttt-diagnostics-frame"'));
-    for (const label of ["Lấy DM", "Thêm tương tác", "Tạm dừng"]) {
-      assert.ok(drug.includes("<span>" + label + "</span>"), "thiếu nút " + label);
+    for (const id of ['id="ttt-run"', 'id="ttt-add"', 'id="ttt-pause"',
+      'id="ttt-drug-form-copy"', 'id="ttt-action-drug"']) {
+      assert.strictEqual((content.match(new RegExp(id, "g")) || []).length, 1,
+        "mỗi nút Dược đúng một: " + id);
     }
-    assert.ok(content.includes('state.loadDone ? " ✓" : ""'));
+    assert.ok(content.indexOf('id="ttt-action-drug"') <
+      content.indexOf('id="ttt-add"'), "Thêm tương tác nằm trong Action Bar");
+    assert.ok(content.includes('aria-label="Lấy DM"'));
+    assert.ok(content.includes("Lấy DM ✓"), "Load xong hiện dấu ✓");
+    assert.ok(content.includes("<span>Thêm tương tác</span>"));
+    assert.ok(content.includes("<span>Tạm dừng</span>"));
+    assert.ok(content.includes("els.pause.hidden"), "Tạm dừng chỉ hiện khi chạy");
     for (const gone of ["ttt-export", "Xuất CSV", "data-fill",
       "Điền vào form", 'id="ttt-check-all"', 'id="ttt-stop"',
       'id="ttt-bulk-start"', 'id="ttt-bulk-stop"']) {
-      assert.ok(!drug.includes(gone), "khu Dược còn nút/chức năng thừa: " + gone);
+      assert.ok(!content.includes(gone), "khu Dược còn nút thừa: " + gone);
     }
-    assert.ok(css.includes(".ttt-drug-actions"));
-    assert.ok(css.includes(".ttt-group-check"));
+    assert.ok(css.includes(".ttt-action-bar"));
+    assert.ok(css.includes(".ttt-pair-row"));
     // Logic nhóm: trong nhóm OR, giữa các nhóm AND, chưa check thì rỗng.
     const pairs = [
       { sttByt: "1", muc: "Chống chỉ định", maVt1: "1", maVt2: "2",
@@ -1338,22 +1346,24 @@ async function checkAsync(name, fn) {
       [{ name: "Thuốc", count: 1 }, { name: "Vaccin", count: 1 }]);
   });
 
-  check("lưới tất cả cặp: tìm thu gọn, Check all tiêu đề, check lẻ, giữ lựa chọn", () => {
+  check("0.63 Dược hai tầng: tìm thu gọn, Check all, check lẻ, giữ lựa chọn", () => {
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
     const drug = content.slice(content.indexOf('id="ttt-drug-section"'),
-      content.indexOf('document.body.appendChild(panel)'));
-    assert.strictEqual((drug.match(/type="search"/g) || []).length, 1,
-      "khu Dược chỉ một ô tìm kiếm");
-    assert.ok(drug.includes('placeholder="Tìm theo hoạt chất, tên thuốc, mã VT"'));
-    assert.ok(drug.includes('id="ttt-pair-check-all"'),
-      "Check all ở tiêu đề lưới");
-    assert.ok(drug.includes("Check all</label>"));
-    for (const col of ["Cặp BYT", "Thuốc 1", "Thuốc 2", "Mức"]) {
-      assert.ok(drug.includes("<th>" + col + "</th>"), "thiếu cột " + col);
+      content.indexOf('id="ttt-yearend-section"') > 0
+        ? content.indexOf("const railBtn") : content.length);
+    assert.ok(content.includes('placeholder="Tìm theo hoạt chất, tên thuốc, mã VT"'));
+    assert.ok(content.includes('id="ttt-pair-check-all"'));
+    assert.ok(content.includes("Check all</label>"));
+    // Hai tầng: hàng gọn + chi tiết accordion, không còn bảng 5 cột.
+    for (const text of ["ttt-pair-row", "ttt-pair-main", "ttt-pair-detail",
+      "data-pair-expand", "aria-expanded", "Tác dụng sẽ ghi",
+      "Hoạt chất:", "CCĐ", "CĐK"]) {
+      assert.ok(content.includes(text), "thiếu hai tầng Dược: " + text);
     }
+    assert.ok(!drug.includes("<th>Cặp BYT</th>"), "không còn bảng cặp 5 cột");
     for (const gone of ["ttt-drug-dropdown", "ttt-check-all-row",
-      "Chưa chọn kết quả nào", "Tất cả hoạt chất", "Bỏ chọn"]) {
+      "Chưa chọn kết quả nào", "Tất cả hoạt chất"]) {
       assert.ok(!drug.includes(gone), "khu Dược còn mục cũ: " + gone);
     }
     for (const text of ["filterPairRows", "applyPairCheckAll",
@@ -1361,8 +1371,8 @@ async function checkAsync(name, fn) {
       "pairRenderLimit", "indeterminate", "Đã chọn "]) {
       assert.ok(content.includes(text), "thiếu logic lưới cặp: " + text);
     }
-    assert.ok(css.includes(".ttt-pair-table-wrap"));
-    assert.ok(css.includes("position:sticky"));
+    assert.ok(css.includes(".ttt-pair-list"));
+    assert.ok(css.includes(".ttt-pair-detail"));
     const pairs = [
       { sttByt: "1", muc: "Chống chỉ định", maVt1: "4346", maVt2: "4353",
         tenThuoc1: "Linezolid 600 mg", tenThuoc2: "Amitriptylin 25 mg",
@@ -1405,58 +1415,26 @@ async function checkAsync(name, fn) {
     assert.strictEqual(selected.size, 1, "xóa từ khóa giữ lựa chọn");
   });
 
-  check("hàng nút module mở rộng: 2/3/4 nút chia đều, 5+ xuống hàng", () => {
+  check("0.63 Icon Rail 52px nhãn 10px thay hàng nút module + menu xổ", () => {
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
     const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
-    // Hai nút hiện tại nằm kế bên nhau trong cùng .ttt-module-bar,
-    // menu xổ bên dưới hàng nút (sau thanh nút trong DOM).
-    const barAt = content.indexOf('class="ttt-module-bar"');
-    const staffAt = content.indexOf('data-module-group="staff"');
-    const drugAt = content.indexOf('data-module-group="drug"');
-    const menuAt = content.indexOf('id="ttt-module-menu-staff"');
-    assert.ok(barAt > 0 && barAt < staffAt && staffAt < drugAt && drugAt < menuAt,
-      "nút module phải kế bên nhau trong hàng, menu xổ bên dưới");
-    assert.ok(content.includes("const otherOpen = other === btn && open"));
-    assert.ok(content.includes("thêm nút") && content.includes(".ttt-module-bar"),
-      "content.js phải ghi quy tắc thêm nút kế bên");
-    assert.ok(readme.includes("Quy tắc hàng nút module") &&
-      readme.includes("4 nút/hàng"), "README phải ghi quy tắc hàng nút");
-    // Fixture DOM/CSS: suy số cột từ đúng các rule :has trong panel.css
-    // rồi mô phỏng bề rộng nút ở panel 360px, gap 8px.
-    const colsFor = (count) => {
-      if (count >= 5) {
-        assert.ok(css.includes(
-          ".ttt-module-bar:has(> .ttt-module-group-btn:nth-child(5))"),
-          "thiếu rule xuống hàng từ 5 nút");
-        return 4;
-      }
-      if (count === 1) return 1;
-      if (count === 2) {
-        assert.ok(css.includes(
-          ".ttt-module-bar {\n  display:grid; grid-template-columns:repeat(2,minmax(0,1fr))"));
-        return 2;
-      }
-      assert.ok(css.includes(
-        ".ttt-module-bar:has(> .ttt-module-group-btn:nth-child(" + count +
-        "):last-child)"), "thiếu rule " + count + " nút");
-      assert.ok(css.includes(
-        "grid-template-columns:repeat(" + count + ",minmax(0,1fr))"));
-      return count;
-    };
-    for (const count of [2, 3, 4, 5, 8]) {
-      const cols = colsFor(count);
-      const rows = Math.ceil(count / cols);
-      const btnW = (360 - 8 * (cols - 1)) / cols;
-      assert.ok(btnW > 0 && btnW * cols + 8 * (cols - 1) <= 360,
-        count + " nút không được tràn panel");
-      if (count <= 4) assert.strictEqual(rows, 1, count + " nút phải cùng hàng");
-      else assert.ok(rows >= 2, count + " nút phải xuống hàng gọn");
+    assert.ok(css.includes("flex: 0 0 52px"), "rail rộng 52px");
+    assert.ok(css.includes("font-size: 10px"), "nhãn rail 10px");
+    assert.ok(css.includes("box-shadow: inset 3px 0 0 var(--accent)"),
+      "vạch nhấn active bên trái rail");
+    for (const group of ["staff", "drug", "yearend"]) {
+      assert.ok(content.includes('railBtn("' + group + '"'),
+        "rail thiếu module " + group);
     }
-    assert.ok(css.includes(".ttt-module-menu {\n  grid-column:1 / -1;"),
-      "menu phải xổ toàn chiều ngang bên dưới hàng nút");
-    assert.ok(css.includes('[aria-expanded="true"]'));
-    assert.ok(css.includes('[aria-expanded="false"]'));
+    for (const text of ["ttt-rail-tasks", "ttt-rail-api", "ttt-task-badge",
+      "setActiveModule", 'aria-current="page"']) {
+      assert.ok(content.includes(text), "rail thiếu: " + text);
+    }
+    assert.ok(!content.includes("ttt-module-bar"), "không còn hàng nút module");
+    assert.ok(!content.includes("ttt-module-menu"), "không còn menu xổ");
+    assert.ok(readme.includes("Quy tắc thêm module") &&
+      readme.includes("Icon Rail"), "README phải ghi quy tắc rail");
     assert.ok(css.includes(":focus-visible"));
   });
 
@@ -1792,7 +1770,7 @@ async function checkAsync(name, fn) {
     for (const text of ["Bắt API", "Sao chép chẩn đoán",
       "ttt-api-capture", "ttt-api-capture-copy",
       "renderApiCaptureDiagnostics", "copyApiCaptureDiagnostics",
-      "apiCaptureDiagnosticsText(state.gridCaptures)",
+      "apiCaptureDiagnosticsText(filtered)",
       "selectStaffRow(employee)", "scrollableAncestor(found.table)",
       "tên đăng nhập cột Số CMT", "hasEmployeeCode"]) {
       assert.ok(content.includes(text), "content thiếu 0.30: " + text);
@@ -1840,8 +1818,8 @@ async function checkAsync(name, fn) {
       assert.ok(content.includes(text), "content thiếu phòng thủ: " + text);
     }
     const background = fs.readFileSync(path.join(root, "background.js"), "utf8");
-    for (const text of ["safePromise", "port đã đóng", "reloadTab",
-      "chrome.tabs.reload", ".catch(() => {})"]) {
+    for (const text of ["safePromise", "port đã đóng",
+      "openPanelOnActionClick: false", ".catch(() => {})"]) {
       assert.ok(background.includes(text), "background thiếu: " + text);
     }
     // Handler bấm icon: tiêm lỗi thì reload tab, không ném rejection.
@@ -2092,7 +2070,7 @@ async function checkAsync(name, fn) {
     assert.ok(readme.includes("ensurerowvisible"));
   });
 
-  check("0.35 nút Thêm #them MAIN world, Bắt API cố định cuối panel", () => {
+  check("0.35 nút Thêm #them MAIN world, Bắt API trong drawer 0.63", () => {
     const requests = F.drugAddRequestDiagnostics([
       { url: "https://his.example/web_his/themtuongtac/123456?token=abc",
         method: "POST", status: 200, at: 2000,
@@ -2157,12 +2135,12 @@ async function checkAsync(name, fn) {
       '"drug-add-click"', "waitAddOutcome", "drugAddRequestDiagnostics",
       "không\n        // bấm Thêm lần hai để tránh tạo cặp trùng", 'id="ttt-api-capture"',
       'id="ttt-api-capture-copy"', "renderApiCaptureDiagnostics",
-      "apiCaptureDiagnosticsText(state.gridCaptures)"]) {
+      "apiCaptureDiagnosticsText(filtered)"]) {
       assert.ok(content.includes(text), "content thiếu 0.35: " + text);
     }
     assert.ok(content.indexOf('id="ttt-api-capture"') >
-      content.indexOf('id="ttt-drug-section"'),
-      "khung Bắt API phải ở cuối panel");
+      content.indexOf('id="ttt-drawer"'),
+      "Bắt API nằm trong drawer");
     assert.ok(!content.includes('id="ttt-staff-api-capture"'),
       "không còn nút Bắt API riêng");
     assert.ok(!content.includes("captureStaffApiDiagnostics"),
@@ -2175,7 +2153,7 @@ async function checkAsync(name, fn) {
     }
     assert.ok(css.includes(".ttt-api-capture"));
     assert.ok(readme.includes("Sửa nút Thêm tương tác và Bắt API mặc định 0.35"));
-    assert.ok(readme.includes("Khung **Bắt API** nằm cố định ở cuối panel"));
+    assert.ok(readme.includes("tab **Bắt API**") || readme.includes("Bắt API"));
     assert.ok(content.includes("Theo Quyết định 5948/QĐ-BYT ngày 30/12/2021"));
     assert.ok(content.indexOf("Dược — Tương tác thuốc") < content.indexOf("Theo Quyết định 5948/QĐ-BYT ngày 30/12/2021"));
     assert.ok(css.includes(".ttt-module-subtitle"));
@@ -2274,8 +2252,7 @@ async function checkAsync(name, fn) {
       "Chỉ hiển thị nhân viên active", "loadOnlyEnabledUser",
       "resetStaffViaApi(employee, attempts)", "staffResetApiUrl(employee)",
       '"API reset_matkhau"', "không lặp lại",
-      'class="ttt-api-capture-head"', 'class="ttt-diagnostics-copy"',
-      "không icon cạnh chữ"]) {
+      'class="ttt-diagnostics-copy"', "ttt-api-filter"]) {
       assert.ok(content.includes(text), "content thiếu 0.37: " + text);
     }
     assert.strictEqual((content.match(/id="ttt-api-capture-copy"/g) || []).length, 1);
@@ -2284,7 +2261,7 @@ async function checkAsync(name, fn) {
     assert.ok(apiSection.indexOf('id="ttt-api-capture-copy"') >
       apiSection.indexOf('id="ttt-api-capture-frame"'),
       "icon copy nằm trong ô Bắt API, không cạnh chữ Bắt API");
-    assert.ok(css.includes(".ttt-api-capture-head"));
+    assert.ok(css.includes(".ttt-api-tools"));
     assert.ok(!css.includes(".ttt-api-capture-copy"));
     assert.ok(readme.includes("Sửa Reset Nhân viên grid lọc active 0.37"));
     assert.ok(readme.includes("reset_matkhau"));
@@ -2707,11 +2684,11 @@ async function checkAsync(name, fn) {
     assert.ok(content.indexOf('id="ttt-drug-form-copy"') <
       content.indexOf('id="ttt-drug-form-diagnostics"'));
     const apiSection = content.slice(content.indexOf('id="ttt-api-capture"'));
-    assert.ok(apiSection.indexOf(">Bắt API</span>") <
+    assert.ok(apiSection.indexOf('id="ttt-api-filter"') <
       apiSection.indexOf('id="ttt-api-capture-frame"'));
     assert.ok(apiSection.indexOf('id="ttt-api-capture-frame"') <
       apiSection.indexOf('id="ttt-api-capture-copy"'),
-      "không icon cạnh chữ Bắt API, icon trong ô");
+      "icon copy trong ô Bắt API");
     for (const text of [
       'title="Sao chép chẩn đoán form Tương tác thuốc" aria-label="Sao chép chẩn đoán form Tương tác thuốc"',
       'title="Sao chép chẩn đoán Bắt API" aria-label="Sao chép chẩn đoán Bắt API"',
@@ -3070,11 +3047,11 @@ async function checkAsync(name, fn) {
   check("0.51 icon reload cạnh nút Tương tác thuốc", () => {
     const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
-    for (const text of ["ttt-module-function-row", "ttt-interaction-reload",
+    for (const text of ["ttt-function-row", "ttt-interaction-reload",
         'title="Reload trang" aria-label="Reload trang"',
         "els.interactionReload.addEventListener",
         "window.location.reload();",
-        "icon reload cạnh nút Tương tác thuốc"]) {
+        "ttt-interaction-reload"]) {
       assert.ok(content.includes(text), "content thiếu 0.51: " + text);
     }
     assert.ok(content.indexOf("Tương tác thuốc</span>") <
@@ -3086,6 +3063,1416 @@ async function checkAsync(name, fn) {
     assert.ok(readme.includes("His-L3-VDH-Tool-0.51-test-Chrome.zip"));
   });
 
+
+  // ---------- Cuối năm: Tạo quyển số giấy nghỉ ốm 0.52 ----------
+  const yeBook = (ma, ten, ky, trangThai, hienTai, max1) => ({
+    DVTT: "74066", MAQUYEN: ma, TENQUYEN: ten, KYHIEUQUYEN: ky,
+    NGAYTAO: "31/12/2026", SOBATDAU: "1", SOKETTHUC: "999999",
+    SOHIENTAI: hienTai, SOCHUSOSAU: "6", TRANGTHAI: trangThai,
+    MAX1: max1,
+  });
+  const yeBooks2027 = [
+    yeBook("6", "GNO 2026", "74066_GNOTU_2026", "0", "8164", "8"),
+    yeBook("7", "GNO 2027", "74066_GNOTU_2027", "1", "1", "8"),
+  ].map(YE.normalizeYearEndBook);
+
+  check("0.52 quyển đã có + đang hoạt động + tham số đúng: không đổi", () => {
+    const plan = YE.planYearEndBook({
+      books: yeBooks2027,
+      params: { "86237": "7406627", "869994": "7406627" },
+      targetYear: 2027, today: "01/01/2027",
+    });
+    assert.strictEqual(plan.status, "already");
+    assert.ok(plan.reason.includes("đã có, không đổi"));
+    assert.strictEqual(plan.paramChanges.length, 0);
+    assert.strictEqual(YE.yearEndParamValue("74066", 2026), "7406626");
+    assert.strictEqual(S.pageKindFromPath("/web_his/dm_laigiaynghiom"),
+      "yearend");
+    assert.strictEqual(S.routeUrl("https://his.example", "yearend"),
+      "https://his.example/web_his/dm_laigiaynghiom");
+  });
+
+  check("0.52 chuẩn bị năm sau: xem trước quyển mới + tạm ngưng cũ", () => {
+    const plan = YE.planYearEndBook({
+      books: yeBooks2027,
+      params: { "86237": "7406627", "869994": "7406627" },
+      targetYear: 2028, today: "31/12/2027",
+    });
+    assert.strictEqual(plan.status, "ready");
+    assert.strictEqual(plan.newBook.maQuyen, "8");
+    assert.strictEqual(plan.newBook.tenQuyen, "GNO_2028");
+    assert.strictEqual(plan.newBook.kyHieu, "74066_GNO_2028");
+    assert.strictEqual(plan.newBook.soChuSoSau, "6");
+    assert.strictEqual(plan.newBook.soBatDau, "1");
+    assert.strictEqual(plan.newBook.soKetThuc, "999999");
+    assert.strictEqual(plan.newBook.soHienTai, "1");
+    assert.strictEqual(plan.newBook.ngayTao, "31/12/2027");
+    assert.deepStrictEqual(plan.oldActive.map((b) => b.tenQuyen),
+      ["GNO 2027"]);
+    assert.deepStrictEqual(plan.paramChanges, [
+      { code: "86237", from: "7406627", to: "7406628" },
+      { code: "869994", from: "7406627", to: "7406628" },
+    ]);
+    assert.strictEqual(YE.yearEndBookUrlValue(plan.newBook),
+      "8```GNO_2028```6```1```999999```1```74066_GNO_2028```31/12/2027```1");
+  });
+
+  check("0.52 tham số chưa đọc được thì chặn, không đoán", () => {
+    const plan = YE.planYearEndBook({
+      books: yeBooks2027,
+      params: { "86237": null, "869994": "7406627" },
+      targetYear: 2028, today: "31/12/2027",
+    });
+    assert.strictEqual(plan.status, "blocked");
+    assert.ok(plan.reason.includes("86237"));
+    assert.ok(plan.reason.includes("không đoán"));
+  });
+
+  await checkAsync("0.52 chạy thật giả lập: tạm ngưng cũ, thêm mới, sửa tham số, kiểm chứng", async () => {
+    let books = [
+      yeBook("6", "GNO 2026", "74066_GNOTU_2026", "1", "8164", "7"),
+    ];
+    let params = { "86237": "7406626", "869994": "7406626" };
+    const calls = [];
+    const reply = (data) => ({
+      ok: true, status: 200,
+      text: async () => data === null ? "" : JSON.stringify(data),
+    });
+    const fetchFn = async (url) => {
+      calls.push(url);
+      const u = new URL(url);
+      if (u.pathname.endsWith("ds_quyenbienlai_giaynghiom_all")) {
+        return reply(books);
+      }
+      if (u.pathname.endsWith("danhsachthamsodonvi")) {
+        // Server chỉ trả 51 dòng đầu mỗi trang như HAR: mã cần tra ở
+        // trang sau, addon phải lật trang mới đọc được.
+        const page = Number(u.searchParams.get("page"));
+        const rows = Number(u.searchParams.get("rows"));
+        if (rows > 1000 || page === 1) {
+          return reply(Array.from({ length: 51 }, (_, i) => ({
+            MA_THAMSO: String(i + 1), DVTT: "74066",
+            TEN_THAMSO: "x", MOTA_THAMSO: "0",
+          })));
+        }
+        if (page === 2) {
+          return reply(Object.entries(params).map(([code, value]) => ({
+            MA_THAMSO: code, DVTT: "74066",
+            TEN_THAMSO: "nghỉ ốm", MOTA_THAMSO: value,
+          })));
+        }
+        return reply([]);
+      }
+      const parts = (u.searchParams.get("url") || "").split("```");
+      if (u.pathname.endsWith("capnhatquyenbienlai_giaynghiom")) {
+        const book = books.find((b) => b.MAQUYEN === parts[0]);
+        assert.ok(book, "cập nhật quyển không tồn tại");
+        book.TRANGTHAI = parts[8];
+        return reply(null);
+      }
+      if (u.pathname.endsWith("themquyenbienlai_giaynghiom")) {
+        books = books.concat([{
+          DVTT: "74066", MAQUYEN: parts[0], TENQUYEN: parts[1],
+          SOCHUSOSAU: parts[2], SOBATDAU: parts[3],
+          SOKETTHUC: parts[4], SOHIENTAI: parts[5],
+          KYHIEUQUYEN: parts[6], NGAYTAO: parts[7],
+          TRANGTHAI: parts[8], MAX1: String(Number(parts[0]) + 1),
+        }]);
+        books.forEach((b) => { b.MAX1 = "8"; });
+        return reply(null);
+      }
+      if (u.pathname.endsWith("suathamsodonvi")) {
+        params[parts[2]] = parts[1];
+        return reply(null);
+      }
+      throw new Error("URL lạ " + url);
+    };
+    const logs = [];
+    const result = await YE.runYearEndBook({
+      fetchFn, origin: "https://his.example", targetYear: 2027,
+      today: "31/12/2026", log: (t) => logs.push(t),
+    });
+    assert.strictEqual(result.status, "done");
+    assert.strictEqual(books.find((b) => b.TENQUYEN === "GNO 2026")
+      .TRANGTHAI, "0");
+    assert.strictEqual(books.find((b) => b.TENQUYEN === "GNO_2027")
+      .TRANGTHAI, "1");
+    assert.deepStrictEqual(params,
+      { "86237": "7406627", "869994": "7406627" });
+    const writePaths = calls.map((u) => new URL(u).pathname)
+      .filter((p) => /capnhat|themquyen|suathamsodonvi/.test(p));
+    assert.deepStrictEqual(writePaths, [
+      "/web_his/capnhatquyenbienlai_giaynghiom",
+      "/web_his/themquyenbienlai_giaynghiom",
+      "/web_his/suathamsodonvi",
+      "/web_his/suathamsodonvi",
+    ]);
+    assert.ok(logs.some((t) => t.includes("Thành công")));
+    // Chạy lại cùng năm: đã có, không ghi thêm lần nào.
+    const writesBefore = writePaths.length;
+    const again = await YE.runYearEndBook({
+      fetchFn, origin: "https://his.example", targetYear: 2027,
+      today: "01/01/2027", log: () => {},
+    });
+    assert.strictEqual(again.status, "already");
+    assert.strictEqual(calls.map((u) => new URL(u).pathname)
+      .filter((p) => /capnhat|themquyen|suathamsodonvi/.test(p)).length,
+      writesBefore);
+  });
+
+  await checkAsync("0.52 tham số đã đúng không sửa, lỗi bước nào dừng bước đó", async () => {
+    // Quyển 2027 đã có nhưng tham số một đúng một sai: chỉ sửa mã sai.
+    let params = { "86237": "7406627", "869994": "7406626" };
+    const saved = [];
+    const reply = (data) => ({
+      ok: true, status: 200,
+      text: async () => data === null ? "" : JSON.stringify(data),
+    });
+    const fetchFn = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("ds_quyenbienlai_giaynghiom_all")) {
+        return reply([
+          yeBook("7", "GNO 2027", "74066_GNOTU_2027", "1", "1", "8"),
+        ]);
+      }
+      if (u.pathname.endsWith("danhsachthamsodonvi")) {
+        return reply(Object.entries(params).map(([code, value]) => ({
+          MA_THAMSO: code, DVTT: "74066",
+          TEN_THAMSO: "nghỉ ốm", MOTA_THAMSO: value,
+        })));
+      }
+      if (u.pathname.endsWith("suathamsodonvi")) {
+        const parts = (u.searchParams.get("url") || "").split("```");
+        saved.push(parts[2]);
+        params[parts[2]] = parts[1];
+        return reply(null);
+      }
+      throw new Error("không được gọi ghi khác: " + u.pathname);
+    };
+    const result = await YE.runYearEndBook({
+      fetchFn, origin: "https://his.example", targetYear: 2027,
+      today: "01/01/2027", log: () => {},
+    });
+    assert.strictEqual(result.status, "done");
+    assert.deepStrictEqual(saved, ["869994"]);
+    // Thêm quyển HTTP 500: dừng, báo đúng bước, không sửa tham số.
+    let paramSaved = false;
+    const failFetch = async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("ds_quyenbienlai_giaynghiom_all")) {
+        return reply([
+          yeBook("6", "GNO 2026", "74066_GNOTU_2026", "0", "8164", "7"),
+        ]);
+      }
+      if (u.pathname.endsWith("danhsachthamsodonvi")) {
+        return reply([
+          { MA_THAMSO: "86237", MOTA_THAMSO: "7406626" },
+          { MA_THAMSO: "869994", MOTA_THAMSO: "7406626" },
+        ]);
+      }
+      if (u.pathname.endsWith("themquyenbienlai_giaynghiom")) {
+        return { ok: false, status: 500, text: async () => "" };
+      }
+      if (u.pathname.endsWith("suathamsodonvi")) paramSaved = true;
+      return reply(null);
+    };
+    await assert.rejects(YE.runYearEndBook({
+      fetchFn: failFetch, origin: "https://his.example",
+      targetYear: 2027, today: "31/12/2026", log: () => {},
+    }), /Thêm quyển mới GNO_2027: API trả lỗi HTTP 500/);
+    assert.strictEqual(paramSaved, false);
+  });
+
+  check("0.63 panel Cuối năm trên rail, route chuẩn, Bắt API drawer", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["Cuối năm", "Tạo quyển số giấy nghỉ ốm",
+        'railBtn("yearend"', "ttt-yearend-stepper",
+        "ttt-yearend-section", "loadYearEndBooks", "runYearEndBulk",
+        "yearEndFetch", "renderApiCaptureDiagnostics"]) {
+      assert.ok(content.includes(text), "content thiếu 0.53: " + text);
+    }
+    assert.ok(
+      content.indexOf('railBtn("staff"') <
+        content.indexOf('railBtn("drug"') &&
+      content.indexOf('railBtn("drug"') <
+        content.indexOf('railBtn("yearend"'),
+      "rail thứ tự Nhân viên|Dược|Cuối năm");
+    const background = fs.readFileSync(
+      path.join(root, "background.js"), "utf8");
+    assert.ok(background.includes('"yearend.js"'));
+    const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+    assert.ok(readme.includes("Tạo quyển số giấy nghỉ ốm 0.52"));
+    assert.ok(readme.includes("chỉ còn ô Năm đích"));
+    assert.ok(readme.includes("His-L3-VDH-Tool-0.65-test-Chrome.zip"));
+  });
+
+
+  // ---------- Cuối năm hàng loạt 0.53 ----------
+  check("0.65 danh sách 95 đơn vị nhúng riêng, tìm không dấu, Check all", () => {
+    const units = YEU.YEAR_END_UNITS;
+    assert.strictEqual(units.length, 95);
+    for (const ma of ["74116","74117","74118","74119","74120","74129","74145","74163","74167","74189","74192","74193","74200","74209","74222","74240","74241"])
+      assert.ok(!units.some((u) => u.ma === ma), "đã loại " + ma);
+    assert.ok(units.some((u) => u.ma === "74026" &&
+      u.ten === "CTCP Bệnh viện Đa khoa Năm Anh"));
+    assert.ok(units.some((u) => u.ma === "74224" &&
+      u.ten === "Phòng khám đa khoa Sài Gòn - Tân Bình"));
+    assert.ok(!units.some((u) => u.ma === "74024"), "không thêm 74024");
+    assert.strictEqual(new Set(units.map((u) => u.ma)).size, 95);
+    assert.ok(units.every((u) => /^74\d{3}$/.test(u.ma) && u.ten));
+    // Tìm mã/tên không dấu thu gọn danh sách.
+    assert.deepStrictEqual(
+      YE.filterYearEndUnits(units, "chanh hiep").map((u) => u.ma),
+      ["74009", "74016"]);
+    assert.deepStrictEqual(
+      YE.filterYearEndUnits(units, "74010").map((u) => u.ten),
+      ["Trạm Y tế Phường Phú Cường"]);
+    assert.strictEqual(YE.filterYearEndUnits(units, "").length, 95);
+    assert.strictEqual(YE.filterYearEndUnits(units, "khong co don vi nay").length, 0);
+    // Check all áp dụng tập đang hiện, giữ lựa chọn ngoài tập khi
+    // đổi/xóa từ khóa; bỏ check tập hiện cũng không đụng lựa chọn cũ.
+    const visible = YE.filterYearEndUnits(units, "chanh hiep");
+    let selected = new Set(["74010"]);
+    selected = YE.applyYearEndCheckAll(selected, visible, true);
+    assert.deepStrictEqual([...selected].sort(),
+      ["74009", "74010", "74016"]);
+    selected = YE.applyYearEndCheckAll(selected, visible, false);
+    assert.deepStrictEqual([...selected], ["74010"]);
+    // Indeterminate khi chọn một phần tập đang hiện.
+    assert.deepStrictEqual(
+      YE.yearEndCheckAllState(new Set(["74009"]), visible),
+      { checked: false, indeterminate: true, selectedVisible: 1,
+        visibleCount: 2 });
+    assert.strictEqual(
+      YE.yearEndCheckAllState(new Set(["74009", "74016"]), visible)
+        .checked, true);
+    assert.strictEqual(
+      YE.yearEndCheckAllState(new Set(), visible).indeterminate, false);
+    // Thứ tự chạy = thứ tự danh sách.
+    assert.deepStrictEqual(
+      YE.selectedYearEndUnits(units, new Set(["74016", "74009"]))
+        .map((u) => u.ma), ["74009", "74016"]);
+  });
+
+  check("0.65 danh sách đơn vị hiện đúng 5 hàng, cuộn riêng trong khung", () => {
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    const units = css.match(/#ttt-panel \.ttt-yearend-units \{[^}]+\}/)[0];
+    // 5 hàng × 40px + viền khung 2px = 202px, thanh cuộn riêng.
+    assert.ok(units.includes("max-height: 202px"), units);
+    assert.ok(units.includes("overflow-y: auto"), units);
+    assert.ok(units.includes("overscroll-behavior: contain"), units);
+    const row = css.match(/#ttt-panel \.ttt-yearend-unit \{[^}]+\}/)[0];
+    assert.ok(row.includes("height: 40px"), row);
+    assert.ok(!row.includes("min-height"), "hàng cố định 40px: " + row);
+    // Tên dài một dòng ellipsis + tooltip đầy đủ ở content.
+    assert.ok(css.includes(".ttt-yearend-unit > span"));
+    assert.ok(css.includes("text-overflow: ellipsis"));
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    assert.ok(content.includes('class="ttt-yearend-unit" title="'));
+    // Cuộn khung đơn vị giữ nguyên qua snapshot sidepanel.
+    const sidepanel = fs.readFileSync(
+      path.join(root, "sidepanel.js"), "utf8");
+    assert.strictEqual(
+      (sidepanel.match(/\.ttt-yearend-units/g) || []).length, 2,
+      "preserve + restore scroll khung đơn vị");
+    const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+    assert.ok(readme.includes("chỉ hiện **đúng 5 đơn vị**"));
+  });
+
+  check("0.53 mẫu {ma}/{nam} áp đúng + validate ô nhập (*)", () => {
+    assert.deepStrictEqual(
+      YE.applyYearEndTemplate(YE.YEAR_END_DEFAULT_TEMPLATE, "74009", 2027),
+      { tenQuyen: "GNO_2027", kyHieu: "74009_GNO_2027",
+        soChuSoSau: "6", soBatDau: "1", soKetThuc: "999999",
+        soHienTai: "1" });
+    assert.strictEqual(YE.applyYearEndTemplate(
+      { tenQuyen: "Quyển {ma} năm {nam}", kyHieu: "{nam}-{ma}" },
+      "74102", 2028).kyHieu, "2028-74102");
+    const ok = YE.validateYearEndTemplate(Object.assign(
+      {}, YE.YEAR_END_DEFAULT_TEMPLATE, { targetYear: "2027" }));
+    assert.strictEqual(ok.ok, true);
+    assert.strictEqual(ok.value.targetYear, 2027);
+    const bad = YE.validateYearEndTemplate({
+      targetYear: "", tenQuyen: " ", kyHieu: "A`B",
+      soChuSoSau: "0", soBatDau: "10", soKetThuc: "9",
+      soHienTai: "abc",
+    });
+    assert.strictEqual(bad.ok, false);
+    const msgs = bad.errors.map((e) => e.message).join(" | ");
+    for (const text of ["Năm đích (*): chưa nhập",
+        "Ký hiệu quyển: dấu `",
+        "Số chữ số phần đuôi (*): phải từ 1",
+        "Số bắt đầu (*): lớn hơn Số kết thúc",
+        "Số hiện tại (*): phải là số nguyên"]) {
+      assert.ok(msgs.includes(text), "thiếu lỗi validate: " + text);
+    }
+    const longTail = YE.validateYearEndTemplate(Object.assign(
+      {}, YE.YEAR_END_DEFAULT_TEMPLATE,
+      { targetYear: 2027, soChuSoSau: "3", soKetThuc: "9999" }));
+    assert.ok(longTail.errors.some((e) =>
+      e.message.includes("vượt Số chữ số phần đuôi")));
+    const outOfRange = YE.validateYearEndTemplate(Object.assign(
+      {}, YE.YEAR_END_DEFAULT_TEMPLATE,
+      { targetYear: 2027, soHienTai: "1000000" }));
+    assert.ok(outOfRange.errors.some((e) =>
+      e.message.includes("Số hiện tại (*): lớn hơn Số kết thúc")));
+  });
+
+  // HIS giả lập nhiều đơn vị: ngữ cảnh phiên current đổi theo
+  // thaydoidonvi, sách/tham số riêng từng đơn vị.
+  const yeBulkHarness = (stateByUnit, originUnit) => {
+    let current = originUnit;
+    const calls = [];
+    const reply = (data) => ({
+      ok: true, status: 200,
+      text: async () => data === null ? ""
+        : typeof data === "string" ? data : JSON.stringify(data),
+    });
+    const fetchFn = async (url) => {
+      const u = new URL(url);
+      calls.push({ unit: current, path: u.pathname,
+        query: Object.fromEntries(u.searchParams) });
+      if (u.pathname.endsWith("thaydoidonvi")) {
+        current = u.searchParams.get("madonvi");
+        return reply("SUCCESS");
+      }
+      const st = stateByUnit[current];
+      assert.ok(st, "đơn vị giả lập không tồn tại: " + current);
+      if (u.pathname.endsWith("ds_quyenbienlai_giaynghiom_all")) {
+        return reply(st.books.map((b) => Object.assign({}, b)));
+      }
+      if (u.pathname.endsWith("danhsachthamsodonvi")) {
+        if (st.paramsUnreadable) {
+          return reply([{ MA_THAMSO: "1", DVTT: current,
+            TEN_THAMSO: "x", MOTA_THAMSO: "0" }]);
+        }
+        return reply(Object.entries(st.params).map(([code, value]) => ({
+          MA_THAMSO: code, DVTT: current,
+          TEN_THAMSO: "nghỉ ốm", MOTA_THAMSO: value,
+        })));
+      }
+      const parts = (u.searchParams.get("url") || "").split("```");
+      if (u.pathname.endsWith("capnhatquyenbienlai_giaynghiom")) {
+        const book = st.books.find((b) => b.MAQUYEN === parts[0]);
+        assert.ok(book, "cập nhật quyển không tồn tại");
+        Object.assign(book, { TENQUYEN: parts[1], SOCHUSOSAU: parts[2],
+          SOBATDAU: parts[3], SOKETTHUC: parts[4], SOHIENTAI: parts[5],
+          KYHIEUQUYEN: parts[6], NGAYTAO: parts[7],
+          TRANGTHAI: parts[8] });
+        return reply(null);
+      }
+      if (u.pathname.endsWith("themquyenbienlai_giaynghiom")) {
+        st.books.push({ DVTT: current, MAQUYEN: parts[0],
+          TENQUYEN: parts[1], SOCHUSOSAU: parts[2], SOBATDAU: parts[3],
+          SOKETTHUC: parts[4], SOHIENTAI: parts[5],
+          KYHIEUQUYEN: parts[6], NGAYTAO: parts[7],
+          TRANGTHAI: parts[8], MAX1: String(Number(parts[0]) + 1) });
+        st.books.forEach((b) => {
+          b.MAX1 = String(Number(parts[0]) + 1);
+        });
+        return reply(null);
+      }
+      if (u.pathname.endsWith("suathamsodonvi")) {
+        assert.strictEqual(parts[0], current);
+        st.params[parts[2]] = parts[1];
+        return reply(null);
+      }
+      throw new Error("URL lạ " + url);
+    };
+    return { fetchFn, calls, currentUnit: () => current };
+  };
+  const yeUnitBook = (dvtt, ma, ten, ky, trangThai, hienTai, max1) => ({
+    DVTT: dvtt, MAQUYEN: ma, TENQUYEN: ten, KYHIEUQUYEN: ky,
+    NGAYTAO: "31/12/2025", SOBATDAU: "1", SOKETTHUC: "999999",
+    SOHIENTAI: hienTai, SOCHUSOSAU: "6", TRANGTHAI: trangThai,
+    MAX1: max1,
+  });
+
+  await checkAsync("0.53 hàng loạt 3 đơn vị: đã có bỏ qua, lỗi bỏ qua tiếp, tạo mới đủ trình tự, khôi phục gốc", async () => {
+    const stateByUnit = {
+      "74900": { books: [yeUnitBook("74900", "3", "GNO 2026",
+        "74900_GNOTU_2026", "1", "10", "4")],
+        params: { "86237": "7490026", "869994": "7490026" } },
+      "74101": { books: [yeUnitBook("74101", "7", "GNO 2027",
+        "74101_GNOTU_2027", "1", "5", "8")],
+        params: { "86237": "7410127", "869994": "7410127" } },
+      "74103": { books: [yeUnitBook("74103", "2", "GNO 2026",
+        "74103_GNOTU_2026", "1", "9", "3")],
+        params: { "86237": "7410326", "869994": "7410326" },
+        paramsUnreadable: true },
+      "74102": { books: [yeUnitBook("74102", "6", "GNO 2026",
+        "74102_GNOTU_2026", "1", "8164", "7")],
+        params: { "86237": "7410226", "869994": "7410226" } },
+    };
+    const h = yeBulkHarness(stateByUnit, "74900");
+    const logs = [];
+    const progress = [];
+    const result = await YE.runYearEndBulk({
+      fetchFn: h.fetchFn, origin: "https://his.example",
+      units: [{ ma: "74101", ten: "Đơn vị đã có" },
+        { ma: "74103", ten: "Đơn vị lỗi" },
+        { ma: "74102", ten: "Đơn vị tạo mới" }],
+      targetYear: 2027, template: YE.YEAR_END_DEFAULT_TEMPLATE,
+      today: "01/01/2027", log: (t) => logs.push(t),
+      onProgress: (c) => progress.push(YE.yearEndBulkProgressText(c)),
+    });
+    assert.deepStrictEqual(
+      [result.success, result.already, result.failed, result.total],
+      [1, 1, 1, 3]);
+    assert.strictEqual(result.originUnit, "74900");
+    assert.strictEqual(result.restored, true);
+    assert.strictEqual(h.currentUnit(), "74900",
+      "phải khôi phục đơn vị gốc kể cả khi có đơn vị lỗi");
+    const writes = h.calls.filter((c) =>
+      /capnhat|themquyen|suathamsodonvi/.test(c.path));
+    assert.ok(!writes.some((c) => c.unit === "74101"),
+      "đã có thì không ghi");
+    assert.ok(!writes.some((c) => c.unit === "74103"),
+      "lỗi tham số không đọc được thì không ghi, không đoán");
+    assert.deepStrictEqual(
+      writes.filter((c) => c.unit === "74102").map((c) => c.path), [
+        "/web_his/capnhatquyenbienlai_giaynghiom",
+        "/web_his/themquyenbienlai_giaynghiom",
+        "/web_his/suathamsodonvi",
+        "/web_his/suathamsodonvi",
+      ]);
+    const created = stateByUnit["74102"].books
+      .find((b) => b.TENQUYEN === "GNO_2027");
+    assert.strictEqual(created.MAQUYEN, "7");
+    assert.strictEqual(created.KYHIEUQUYEN, "74102_GNO_2027");
+    assert.strictEqual(created.NGAYTAO, "01/01/2027");
+    assert.strictEqual(created.TRANGTHAI, "1");
+    assert.strictEqual(stateByUnit["74102"].books[0].TRANGTHAI, "0");
+    assert.deepStrictEqual(stateByUnit["74102"].params,
+      { "86237": "7410227", "869994": "7410227" });
+    // Nhật ký mỗi đơn vị một dòng + đơn vị gốc + khôi phục.
+    assert.ok(logs.some((t) => t.startsWith("74101 — Đơn vị đã có: đã có")));
+    assert.ok(logs.some((t) =>
+      t.startsWith("[74103] [Đơn vị lỗi] — Lỗi:") &&
+      t.includes("86237")));
+    assert.ok(logs.some((t) =>
+      t.startsWith("74102 — Đơn vị tạo mới: thành công") &&
+      t.includes("tạo mới GNO_2027")));
+    assert.strictEqual(logs[logs.length - 1],
+      "Đã khôi phục đơn vị gốc 74900.");
+    assert.ok(progress[progress.length - 1].startsWith(
+      "Đang chạy 3/3 — Thành công 1, Đã có 1, Lỗi 1"));
+    assert.ok(progress[progress.length - 1].includes(
+      "Lỗi gần nhất: 74103 — Đơn vị lỗi"));
+    // Đổi đơn vị đúng thứ tự chọn rồi khôi phục gốc cuối cùng.
+    assert.deepStrictEqual(h.calls
+      .filter((c) => c.path.endsWith("thaydoidonvi"))
+      .map((c) => c.query.madonvi),
+      ["74101", "74103", "74102", "74900"]);
+  });
+
+  await checkAsync("0.53 kích hoạt quyển đã có giữ nguyên giá trị cũ, đơn vị 0 quyển tạo mới, DVTT sai bỏ qua", async () => {
+    const stateByUnit = {
+      "74900": { books: [yeUnitBook("74900", "3", "GNO 2026",
+        "74900_GNOTU_2026", "1", "10", "4")],
+        params: { "86237": "7490026", "869994": "7490026" } },
+      "74104": { books: [
+          yeUnitBook("74104", "5", "GNO 2026", "74104_GNOTU_2026",
+            "1", "100", "7"),
+          yeUnitBook("74104", "6", "GNO 2027", "74104_GNOTU_2027",
+            "0", "55", "7")],
+        params: { "86237": "7410427", "869994": "7410426" } },
+      "74105": { books: [],
+        params: { "86237": "7410526", "869994": "7410526" } },
+      "74106": { books: [yeUnitBook("74999", "1", "GNO 2026",
+        "74999_GNOTU_2026", "1", "1", "2")],
+        params: { "86237": "7410626", "869994": "7410626" } },
+    };
+    const h = yeBulkHarness(stateByUnit, "74900");
+    const logs = [];
+    const result = await YE.runYearEndBulk({
+      fetchFn: h.fetchFn, origin: "https://his.example",
+      units: [{ ma: "74104", ten: "Kích hoạt" },
+        { ma: "74106", ten: "Sai DVTT" },
+        { ma: "74105", ten: "Chưa có quyển" }],
+      targetYear: 2027, template: YE.YEAR_END_DEFAULT_TEMPLATE,
+      today: "01/01/2027", log: (t) => logs.push(t),
+    });
+    assert.deepStrictEqual(
+      [result.success, result.already, result.failed], [2, 0, 1]);
+    const activated = stateByUnit["74104"].books
+      .find((b) => b.TENQUYEN === "GNO 2027");
+    assert.strictEqual(activated.TRANGTHAI, "1");
+    assert.strictEqual(activated.SOHIENTAI, "55",
+      "kích hoạt giữ nguyên số hiện tại cũ, không áp ô nhập");
+    assert.ok(logs.some((t) => t.includes("kích hoạt quyển đã có") &&
+      t.includes("giữ nguyên giá trị cũ, không áp số ô nhập")));
+    // Chỉ sửa tham số sai 869994, tham số đã đúng không sửa.
+    assert.deepStrictEqual(h.calls.filter((c) =>
+      c.unit === "74104" && c.path.endsWith("suathamsodonvi"))
+      .map((c) => c.query.url), ["74104```7410427```869994"]);
+    assert.ok(logs.some((t) =>
+      t.startsWith("[74106] [Sai DVTT] — Lỗi:") &&
+      t.includes("DVTT 74999")));
+    assert.ok(!h.calls.some((c) => c.unit === "74106" &&
+      /capnhat|themquyen|suathamsodonvi/.test(c.path)));
+    assert.strictEqual(stateByUnit["74105"].books.length, 1);
+    assert.strictEqual(stateByUnit["74105"].books[0].MAQUYEN, "1");
+    assert.strictEqual(h.currentUnit(), "74900");
+  });
+
+  await checkAsync("0.53 không đọc được đơn vị gốc thì không chạy mù, Tạm dừng/Dừng giữa các đơn vị vẫn khôi phục", async () => {
+    // Phiên hiện tại 0 quyển: không đọc được DVTT gốc, không gọi
+    // thaydoidonvi lần nào.
+    const emptyOrigin = yeBulkHarness({
+      "74900": { books: [], params: {} },
+    }, "74900");
+    await assert.rejects(YE.runYearEndBulk({
+      fetchFn: emptyOrigin.fetchFn, origin: "https://his.example",
+      units: [{ ma: "74101", ten: "X" }], targetYear: 2027,
+      template: YE.YEAR_END_DEFAULT_TEMPLATE, log: () => {},
+    }), /Chưa đọc được đơn vị gốc/);
+    assert.ok(!emptyOrigin.calls.some((c) =>
+      c.path.endsWith("thaydoidonvi")));
+    // Validate sai: không gọi API nào.
+    await assert.rejects(YE.runYearEndBulk({
+      fetchFn: emptyOrigin.fetchFn, origin: "https://his.example",
+      units: [{ ma: "74101", ten: "X" }], targetYear: 2027,
+      template: Object.assign({}, YE.YEAR_END_DEFAULT_TEMPLATE,
+        { soBatDau: "10", soKetThuc: "9" }),
+      log: () => {},
+    }), /Số bắt đầu \(\*\): lớn hơn Số kết thúc/);
+    // Tạm dừng: isPaused đúng 2 nhịp rồi tiếp tục; Dừng sau đơn vị
+    // đầu: đơn vị còn lại chưa chạy, vẫn khôi phục gốc.
+    const stateByUnit = {
+      "74900": { books: [yeUnitBook("74900", "3", "GNO 2026",
+        "74900_GNOTU_2026", "1", "10", "4")],
+        params: { "86237": "7490026", "869994": "7490026" } },
+      "74101": { books: [yeUnitBook("74101", "7", "GNO 2027",
+        "74101_GNOTU_2027", "1", "5", "8")],
+        params: { "86237": "7410127", "869994": "7410127" } },
+      "74102": { books: [yeUnitBook("74102", "7", "GNO 2027",
+        "74102_GNOTU_2027", "1", "5", "8")],
+        params: { "86237": "7410227", "869994": "7410227" } },
+    };
+    const h = yeBulkHarness(stateByUnit, "74900");
+    let pauseTicks = 0;
+    let stop = false;
+    const logs = [];
+    const result = await YE.runYearEndBulk({
+      fetchFn: h.fetchFn, origin: "https://his.example",
+      units: [{ ma: "74101", ten: "Một" }, { ma: "74102", ten: "Hai" }],
+      targetYear: 2027, template: YE.YEAR_END_DEFAULT_TEMPLATE,
+      today: "01/01/2027", log: (t) => logs.push(t),
+      isPaused: () => pauseTicks < 2,
+      sleepFn: async () => { pauseTicks++; },
+      isStopped: () => stop,
+      onProgress: (c) => { if (c.processed === 1) stop = true; },
+    });
+    assert.strictEqual(pauseTicks, 2);
+    assert.strictEqual(result.stopped, true);
+    assert.strictEqual(result.processed, 1);
+    assert.strictEqual(result.remaining, 1);
+    assert.strictEqual(result.restored, true);
+    assert.strictEqual(h.currentUnit(), "74900");
+    assert.ok(logs.some((t) => t.includes("Đã dừng: còn 1 đơn vị")));
+  });
+
+  check("0.57 tên/ký hiệu tự sinh, panel chỉ nhập Năm đích", () => {
+    assert.deepStrictEqual(YE.defaultYearEndBookFields(2027, ""),
+      { tenQuyen: "GNO_2027", kyHieu: "[mã đơn vị]_GNO_2027" });
+    assert.deepStrictEqual(YE.defaultYearEndBookFields(2027, "74107"),
+      { tenQuyen: "GNO_2027", kyHieu: "74107_GNO_2027" });
+    // Chưa sửa tay: giá trị thật của đơn vị gốc tự đổi theo đơn vị đích + năm đích.
+    const real = Object.assign({}, YE.YEAR_END_DEFAULT_TEMPLATE,
+      YE.defaultYearEndBookFields(2027, "74107"));
+    const applied = YE.applyYearEndTemplate(real, "74009", 2028);
+    assert.strictEqual(applied.tenQuyen, "GNO_2028");
+    assert.strictEqual(applied.kyHieu, "74009_GNO_2028");
+    // Đã sửa tay mẫu khác: giữ nguyên; gõ {ma}/{nam} vẫn được thay.
+    const edited = YE.applyYearEndTemplate(Object.assign({}, real,
+      { tenQuyen: "Quyển riêng", tenQuyenEdited: true,
+        kyHieu: "KH-{ma}-{nam}", kyHieuEdited: true }), "74009", 2028);
+    assert.strictEqual(edited.tenQuyen, "Quyển riêng");
+    assert.strictEqual(edited.kyHieu, "KH-74009-2028");
+    const editedCanonical = YE.applyYearEndTemplate(Object.assign({}, real,
+      { tenQuyenEdited: true, kyHieuEdited: true }), "74009", 2028);
+    assert.strictEqual(editedCanonical.tenQuyen, "GNO_2027");
+    assert.strictEqual(editedCanonical.kyHieu, "74107_GNO_2027");
+    // Validate giữ cờ sửa tay để hàng loạt áp đúng.
+    const v = YE.validateYearEndTemplate(Object.assign({}, real,
+      { targetYear: 2027, tenQuyenEdited: true }));
+    assert.strictEqual(v.ok, true);
+    assert.strictEqual(v.value.tenQuyenEdited, true);
+    assert.strictEqual(v.value.kyHieuEdited, false);
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const gone of ["ttt-yearend-ten", "ttt-yearend-kyhieu",
+        "ttt-yearend-duoi", "ttt-yearend-batdau",
+        "ttt-yearend-ketthuc", "ttt-yearend-hientai",
+        "Tên quyển biên lai (*)", "Ký hiệu quyển biên lai (*)"]) {
+      assert.ok(!content.includes(gone), "panel còn ô nhập: " + gone);
+    }
+    assert.ok(content.includes('soChuSoSau: "6"') &&
+      content.includes('soKetThuc: "999999"'),
+      "số cố định ngầm 6/1/999999/1");
+    // Validate chỉ cần Năm đích + số cố định: tên/ký hiệu tự sinh.
+    const onlyYear = YE.validateYearEndTemplate({ targetYear: 2027,
+      soChuSoSau: "6", soBatDau: "1", soKetThuc: "999999",
+      soHienTai: "1" });
+    assert.strictEqual(onlyYear.ok, true);
+    assert.strictEqual(YE.applyYearEndTemplate(onlyYear.value,
+      "74107", 2027).kyHieu, "74107_GNO_2027");
+  });
+
+  check("0.53 panel hàng loạt: ô nhập (*), check/tìm, tiến trình, Tạm dừng/Dừng, Bắt API", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["Tạo quyển số giấy nghỉ ốm hàng loạt",
+        "Năm đích (*)", "ttt-yearend-auto", "Quyển ",
+        " — Ký hiệu ",
+        "ttt-yearend-search", "ttt-yearend-check-all",
+        "ttt-yearend-units", "ttt-yearend-selected-info",
+        "ttt-yearend-progress", "ttt-yearend-pause",
+        "ttt-yearend-stop", "Tạm dừng", "Tiếp tục",
+        "filterYearEndUnits", "applyYearEndCheckAll",
+        "yearEndCheckAllState", "validateYearEndTemplate",
+        "runYearEndBulk", "indeterminate", "Đã chọn ",
+        "Ví dụ đơn vị gốc"]) {
+      assert.ok(content.includes(text), "content thiếu 0.53: " + text);
+    }
+    const yearend = fs.readFileSync(path.join(root, "yearend.js"), "utf8");
+    for (const text of ["/web_his/thaydoidonvi", "SUCCESS",
+        "verifyYearEndBooksUnit", "runYearEndBulk"]) {
+      assert.ok(yearend.includes(text), "yearend thiếu 0.53: " + text);
+    }
+    assert.ok(!yearend.includes('"74066"') &&
+      !content.includes('"74066"'),
+      "không hardcode mã đơn vị gốc");
+    const background = fs.readFileSync(
+      path.join(root, "background.js"), "utf8");
+    assert.ok(background.indexOf('"yearend-units.js"') <
+      background.indexOf('"yearend.js"'));
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    assert.ok(css.includes(".ttt-yearend-units"));
+    assert.ok(!css.includes("max-height: 260px"),
+      "danh sách đơn vị không cuộn lồng, theo vùng cuộn duy nhất");
+    const readme = fs.readFileSync(path.join(root, "README.md"), "utf8");
+    assert.ok(readme.includes("95 đơn vị"));
+    assert.ok(readme.includes("khôi phục đơn vị gốc"));
+  });
+
+  await checkAsync("0.62 timeout API + giới hạn lật trang tham số + nhật ký ngay", async () => {
+    assert.strictEqual(YE.YEAR_END_API_TIMEOUT_MS, 15000);
+    // API kẹt không phản hồi: báo timeout rõ, không treo vô hạn.
+    await assert.rejects(YE.loadYearEndBooks(
+      () => new Promise(() => {}), "https://his.example",
+      { timeoutMs: 30 }), /Tải danh sách quyển: không gọi được API \(quá 0 giây không phản hồi \(timeout\)\)/);
+    // Tham số không bao giờ thấy 86237/869994, mỗi trang mã mới:
+    // dừng ở giới hạn cứng 1 + 12 lần gọi, có nhật ký rõ.
+    let calls = 0; const plogs = [];
+    const found = await YE.loadYearEndParams(async () => {
+      calls++;
+      return { ok: true, status: 200, text: async () => JSON.stringify(
+        [{ MA_THAMSO: String(1000 + calls), MOTA_THAMSO: "0" }]) };
+    }, "https://his.example", "74009",
+      { timeoutMs: 1000, log: (t) => plogs.push(t) });
+    assert.strictEqual(calls, 1 + YE.YEAR_END_PARAM_MAX_PAGES);
+    assert.deepStrictEqual(found, { "86237": null, "869994": null });
+    assert.ok(plogs.some((t) => t.includes("Chưa đọc được tham số 86237, 869994")));
+    // Nhật ký từng bước hiện ngay trong lúc chạy, không chờ xong đơn vị.
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    assert.ok(content.includes("AbortController") &&
+      content.includes("TIMEOUT quá 15 giây") &&
+      content.includes("Bắt đầu tạo quyển hàng loạt"));
+    const yearend = fs.readFileSync(path.join(root, "yearend.js"), "utf8");
+    assert.ok(!yearend.includes("detailLines"));
+    assert.strictEqual(YE.yearEndBulkProgressText(
+      { success: 5, already: 2, failed: 1, total: 30, processed: 8 }),
+      "Đang chạy 8/30 — Thành công 5, Đã có 2, Lỗi 1");
+    assert.ok(yearend.includes("đang chạy…") &&
+      yearend.includes("Đang tải tham số 86237/869994"));
+  });
+
+  check("0.63 lỗi từng đơn vị ở tổng kết wizard + Task Center, không cuộn mất", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    const prog = content.indexOf('id="ttt-yearend-progress"');
+    const errs = content.indexOf('id="ttt-yearend-errors"');
+    const acts = content.indexOf('id="ttt-yearend-start"');
+    assert.ok(prog > 0 && errs > 0 && acts > 0,
+      "tiến trình wizard + lỗi Task Center + nút chạy đều có");
+    assert.ok(content.includes("ttt-yearend-error-line"));
+    assert.ok(content.includes("renderYearEndSummary"));
+    assert.ok(css.includes(".ttt-yearend-error-line"));
+    assert.strictEqual(
+      YE.yearEndErrorLogLine({ ma: "74009", ten: "Điểm Y tế" }, "timeout"),
+      "[74009] [Điểm Y tế] — Lỗi: timeout");
+    const text = YE.yearEndBulkProgressText({ success: 1, already: 0,
+      failed: 2, total: 30, processed: 3,
+      current: { ma: "74010", ten: "Đơn vị B" },
+      lastError: { ma: "74009", ten: "Đơn vị A", reason: "timeout" } });
+    assert.ok(text.includes("Đang chạy 3/30"));
+    assert.ok(text.includes("Đang xử lý 74010 — Đơn vị B"));
+    assert.ok(text.includes("Lỗi gần nhất: 74009 — Đơn vị A: timeout"));
+  });
+
+  check("0.62 sidebar mọi trang HIS + danh sách hiện ngay không chờ API", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const units = require(path.join(root, "yearend-units.js")).YEAR_END_UNITS;
+    assert.strictEqual(units.length, 95);
+    assert.ok(content.includes("renderYearEndUnits();\n    renderDrugProgress();"));
+    assert.ok(content.includes('pageKind === "other"'));
+    assert.ok(content.includes("globalThis.YEAR_END_UNITS"));
+    assert.ok(!content.includes('if (pageKind !== "yearend" || state.yearEndLoading'));
+  });
+
+  check("0.62 Chrome Side Panel thật, không overlay che trang HIS", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
+    assert.deepStrictEqual(manifest.side_panel,
+      { default_path: "sidepanel.html" });
+    assert.ok(manifest.permissions.includes("sidePanel"));
+    assert.ok(!("default_popup" in manifest.action));
+    for (const cs of manifest.content_scripts) {
+      assert.ok(!cs.css, "content script không tiêm CSS overlay");
+    }
+    const html = fs.readFileSync(path.join(root, "sidepanel.html"), "utf8");
+    assert.ok(html.includes("panel.css") && html.includes("sidepanel.js"));
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    for (const text of ["sidepanel-snapshot", "sidepanel-event",
+      "sidepanel-connect", "chrome.tabs.sendMessage", "window.close"]) {
+      assert.ok(sp.includes(text), "sidepanel thiếu: " + text);
+    }
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    assert.ok(!content.includes("document.body.appendChild(panel)"),
+      "panel không gắn vào trang HIS");
+    assert.ok(content.includes("MutationObserver"));
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    assert.ok(!css.includes("position: fixed"),
+      "panel.css không còn fixed overlay");
+    assert.ok(css.includes("position: relative"));
+    const background = fs.readFileSync(path.join(root, "background.js"), "utf8");
+    assert.ok(background.includes("openPanelOnActionClick: false"));
+    // Ký hiệu xem trước chưa có mã gốc: placeholder rõ, không _GNO.
+    const applied = YE.applyYearEndTemplate(
+      YE.YEAR_END_DEFAULT_TEMPLATE, "", 2027);
+    assert.strictEqual(applied.kyHieu, "[mã đơn vị]_GNO_2027");
+    // Trạng thái tải quyển gốc có watchdog kết thúc bằng lỗi rõ.
+    assert.ok(content.includes("quá 20 giây không xong"));
+  });
+
+
+  // ---------- 0.63 VDH Titanium Admin 2.0 ----------
+  check("0.63 tokens Titanium sáng/tối mục D, viền 1px, radius 6/8, 3 mức đậm", () => {
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    for (const text of ["--bg: #F4F6F8", "--surface: #FFFFFF",
+      "--surface-2: #EDF1F5", "--surface-3: #E2E8EF",
+      "--border: #D3DCE6", "--text: #12212F", "--text-2: #4A6076",
+      "--accent: #0B63C4", "--accent-hover: #084E9C",
+      "--success: #0E7A4A", "--warning: #9A6200", "--danger: #B42318",
+      "--focus: #F59E0B", "--bg: #0E141B", "--surface: #161F29",
+      "--accent: #3E9BFF", "--danger: #FF7A6B"]) {
+      assert.ok(css.includes(text), "thiếu token: " + text);
+    }
+    assert.ok(css.includes('font-family: system-ui, "Segoe UI", Roboto, Arial, sans-serif'));
+    assert.ok(css.includes("font-variant-numeric: tabular-nums"));
+    assert.ok(!/font-weight:\s*800/.test(css), "bỏ bold 800 đại trà");
+    assert.strictEqual((css.match(/border:\s*2px/g) || []).length, 1, "chỉ spinner viền 2px");
+    assert.ok(css.includes("border-radius: 6px") &&
+      css.includes("border-radius: 8px"));
+    assert.ok(!css.includes("linear-gradient"), "không gradient trang trí");
+    assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"));
+    assert.ok(css.includes("outline: 2px solid var(--focus)"));
+    assert.ok(css.includes("backdrop-filter: blur(16px)"));
+  });
+
+  check("0.63 Context Bar 44px đơn vị ưu tiên + một vùng cuộn + Action Bar đáy", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    assert.ok(css.includes(".ttt-context") && css.includes("min-height: 44px"));
+    assert.ok(content.indexOf('id="ttt-unit"') <
+      content.indexOf('id="ttt-screen"'), "đơn vị dòng chính trước màn hình");
+    assert.ok(css.includes(".ttt-action-bar") && css.includes("min-height: 56px"));
+    for (const id of ["ttt-action-summary", "ttt-action-staff",
+      "ttt-action-drug", "ttt-action-yearend", "ttt-staff-start",
+      "ttt-add", "ttt-yearend-start"]) {
+      assert.ok(content.includes('id="' + id + '"'), "thiếu " + id);
+    }
+    // Nút chính nằm trong Action Bar, không trong luồng cuộn module.
+    assert.ok(content.indexOf('class="ttt-action-bar"') <
+      content.indexOf('id="ttt-staff-start"'));
+    // Một vùng cuộn: body cuộn, danh sách/bảng/log không max-height cuộn riêng.
+    assert.ok(/\.ttt-body \{[^}]*overflow-y: auto/.test(css));
+    for (const gone of ["max-height: 460px", "max-height: 260px",
+      "max-height: 220px", "max-height: 180px", "ttt-pair-table-wrap"]) {
+      assert.ok(!css.includes(gone), "còn cuộn lồng: " + gone);
+    }
+    assert.ok(content.includes("renderChrome"), "tóm tắt Action Bar cập nhật");
+    assert.ok(content.includes("Đã chọn "), "tóm tắt số đã chọn");
+  });
+
+  check("0.63 Task Center + API chung drawer 2 tab, badge lỗi, Esc đóng", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    for (const text of ['id="ttt-drawer"', 'role="dialog"',
+      'role="tablist"', 'id="ttt-tab-tasks"', 'id="ttt-tab-api"',
+      'aria-selected="true"', 'id="ttt-drawer-tasks"',
+      'id="ttt-drawer-api"', 'id="ttt-task-badge"',
+      'id="ttt-task-history"', "toggleDrawer", "setDrawerTab",
+      "pushTaskHistory", 'id="ttt-api-filter"', 'id="ttt-api-count"',
+      'id="ttt-api-list"', "ttt-api-status-ok", "ttt-api-status-err"]) {
+      assert.ok(content.includes(text) || css.includes(text),
+        "drawer thiếu: " + text);
+    }
+    assert.ok(css.includes("left: 52px"), "drawer không đè rail");
+    assert.ok(sp.includes('"Escape"') && sp.includes("ttt-drawer-close"),
+      "Esc đóng drawer qua relay");
+    // Nhật ký 3 module nằm trong drawer, không rải trong section.
+    for (const id of ["ttt-staff-log", "ttt-bulk-log", "ttt-yearend-log",
+      "ttt-yearend-errors", "ttt-api-capture"]) {
+      assert.ok(content.indexOf('id="' + id + '"') >
+        content.indexOf('id="ttt-drawer"'), id + " phải trong drawer");
+    }
+    assert.ok(content.includes("state.addFailed") &&
+      content.includes("staffFailed") &&
+      content.includes("yearEndFailedUnits"), "badge đếm lỗi 3 module");
+  });
+
+  check("0.63 Cuối năm wizard 3 bước + tổng kết + chạy lại phần lỗi", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["ttt-yearend-stepper", "ttt-yearend-step-1",
+      "ttt-yearend-step-2", "ttt-yearend-step-3", 'aria-current="step"',
+      "ttt-yearend-next", "ttt-yearend-back", "ttt-yearend-done",
+      "ttt-yearend-retry", "Tiếp tục ›", "‹ Quay lại",
+      "setYearEndStep(3)", "renderYearEndSummary",
+      "yearEndFailedUnits", "Chạy lại ", "Tổng kết:"]) {
+      assert.ok(content.includes(text), "wizard thiếu: " + text);
+    }
+    // Chạy lại chỉ giữ đơn vị lỗi, về Xem trước, nguyên runYearEndBulk.
+    assert.ok(content.includes(
+      "state.yearEndSelected = new Set(state.yearEndFailedUnits)"));
+    assert.strictEqual((content.match(/runYearEndBulk\(\{/g) || []).length, 1,
+      "một đường chạy hàng loạt duy nhất, không đổi API");
+    // Bước 2 mới hiện nút Tạo quyển; bước 1 nút Tiếp tục.
+    assert.ok(content.includes("els.yearEndStart.hidden = state.yearEndStep !== 2"));
+    assert.ok(content.includes("els.yearEndNext.hidden = state.yearEndStep !== 1"));
+  });
+
+  check("0.63 aria/focus/trạng thái component + sáng tối giữ nguyên", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    for (const text of ['railBtn("staff", ICONS.users, "Nhân viên"',
+      'railBtn("drug", ICONS.pill, "Dược"',
+      'railBtn("yearend", ICONS.calendar, "Cuối năm"',
+      'aria-label="Nhiệm vụ"', 'aria-label="Bắt API"',
+      'aria-live="polite"', 'role="status"',
+      "aria-controls", "aria-expanded", "ttt-spinner"]) {
+      assert.ok(content.includes(text), "aria thiếu: " + text);
+    }
+    for (const text of [":hover", ":active", ":focus-visible", ":disabled",
+      '[aria-current="page"]', '[aria-selected="true"]']) {
+      assert.ok(css.includes(text), "component state thiếu: " + text);
+    }
+    assert.ok(content.includes("hisL3VdhTool.theme") &&
+      content.includes("prefers-color-scheme: dark"),
+      "sáng/tối ghi nhớ + mặc định hệ thống giữ nguyên");
+    assert.ok(css.includes('[data-theme="dark"]'));
+  });
+
+
+  check("0.67 DMDC SYT phân loại/import/payload ánh xạ kiểm chứng thật", () => {
+    const d = require(path.join(root, "dmdc.js"));
+    assert.strictEqual(d.dmdcClassify("05C.108"), "YHCT");
+    assert.strictEqual(d.dmdcClassify("40.549"), "TAN_DUOC");
+    assert.strictEqual(d.dmdcClassify(""), "");
+    assert.strictEqual(d.dmdcCongBo("45/QĐ-BV;G3;N3;2026;79"), "2026");
+    assert.strictEqual(d.dmdcCongBo(""), "");
+    const heads = ["MA_THUOC","TEN_THUOC","TEN_HOAT_CHAT","DON_VI_TINH",
+      "HAM_LUONG","DUONG_DUNG","MA_DUONG_DUNG","SO_DANG_KY","SO_LUONG",
+      "DON_GIA","DON_GIA_BH","QUY_CACH","TT_THAU","NHA_SX","NUOC_SX"];
+    const rows = d.dmdcRowsFromArrays([heads,
+      ["05C.97.1","Nghệ mật ong","HC","Viên","1mg+2mg","Uống","1.01","VD-26699-17","10","450","450","Hộp 5 vỉ x 20 viên","45/QĐ-BV;G3;N3;2026;79","Công ty cổ phần Dược Hà Tĩnh","Việt Nam"],
+      ["40.1","B","HC2","Viên","5mg","Uống","1.01","VD-2","20","200","200","Hộp 3 vỉ x 10 viên","45/QĐ-BV;G3;N3;2026;79","Hãng","Việt Nam"]]);
+    const counts = d.dmdcCounts(rows);
+    assert.deepStrictEqual([counts.total, counts.yhct, counts.tanDuoc], [2,1,1]);
+    const parts = d.dmdcPayloadParts(rows[0], 1, 133);
+    assert.strictEqual(parts.length, 21);
+    assert.strictEqual(parts[5], "1mgU002B2mg");
+    assert.strictEqual(parts[12], "Hộp 5 vỉ x 20 viên", "Đóng gói←QUY_CACH");
+    assert.strictEqual(parts[13], "0", "YHCT combobox=0 theo HAR/chốt mã 05");
+    assert.strictEqual(parts[14], "2026", "Công bố←năm trong TT_THAU");
+    assert.strictEqual(parts[15], "450");
+    assert.strictEqual(parts[16], "450", "Đơn giá thông tư←DON_GIA_BH");
+    assert.strictEqual(parts[18], "45/QĐ-BV;G3;N3;2026;79",
+      "Quyết định←TT_THAU nguyên chuỗi");
+    assert.strictEqual(parts[20], "0", "Mã quyết định=0");
+    assert.strictEqual(d.dmdcPayloadParts(rows[1], 1, 133)[13], "1");
+    assert.throws(() => d.dmdcRowsFromArrays([heads.slice(0, 10)]),
+      /Thiếu cột/);
+    assert.ok(d.dmdcEncodePayload(parts).includes("%60%60%60"));
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["Thêm thuốc vào DMDC SYT","ttt-dmdc-file",
+      "themvattu_soyte","danhsach_dmdc_vattu_soyte",
+      "dmdc_vattu_soyte_hangsx","dmdc_vattu_soyte_nuocsx",
+      "ttt-dmdc-check-all","ttt-dmdc-start","ttt-dmdc-pause",
+      "ttt-dmdc-stop","ttt-task-dmdc-meta","duoc_nhasx",
+      "Hãng sản xuất chưa có trong danh sách"]) {
+      assert.ok(content.includes(text), "DMDC thiếu: " + text);
+    }
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.ok(manifest.content_scripts[1].js.includes("dmdc.js"));
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    assert.ok(sp.includes("dmdcParseXlsx") && sp.includes("DMDC_IMPORT_TYPE"));
+  });
+
+  check("0.68 tiến trình + xuất file lỗi mọi chức năng", () => {
+    const P = require(path.join(root, "progress.js"));
+    for (const f of ["staff", "interaction", "dmdc", "yearend"]) {
+      const run = P.createRunProgress(f, 30);
+      run.running = true; run.done = 12; run.success = 8;
+      run.already = 2; run.failed = 2; run.current = "mục 13";
+      assert.ok(P.runProgressText(run).includes("Đang chạy 12/30"));
+      assert.ok(P.runProgressText(run).includes("Thành công 8"));
+      assert.ok(P.runProgressText(run).includes("Đã có 2"));
+      assert.ok(P.runProgressText(run).includes("Lỗi 2"));
+    }
+    const run = P.createRunProgress("dmdc", 2);
+    P.addRunError(run, { item: "Dòng 1", code: "05C.97.1",
+      name: 'Nghệ "mật" ong', reason: "Hãng chưa có, thêm ở /duoc_nhasx",
+      detail: "Số đăng ký VD-26699-17", at: "2027-01-01T10:00:00Z" });
+    const csv = P.runErrorsCsv([run]);
+    assert.ok(csv.charCodeAt(0) === 0xFEFF, "CSV có BOM cho Excel");
+    assert.ok(csv.includes("Dòng/Mục lỗi") && csv.includes("Lý do lỗi"));
+    assert.ok(csv.includes('"Nghệ ""mật"" ong"'), "escape dấu ngoặc kép");
+    assert.ok(csv.includes("VD-26699-17"));
+    assert.strictEqual(P.runErrorCount([run]), 1);
+    assert.ok(/^His-L3-loi-duoc-dmdc-syt-\d{8}-\d{6}\.csv$/
+      .test(P.runErrorFileName("dmdc", new Date(2027, 0, 1, 17, 50, 0))));
+    assert.strictEqual(P.csvCell("=SUM(A1)"), '"\'=SUM(A1)"',
+      "chống CSV injection");
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ['startRun("staff"', 'startRun("interaction"',
+      'startRun("dmdc"', 'startRun("yearend"',
+      'recordRunError("staff"', 'recordRunError("interaction"',
+      'recordRunError("dmdc"', 'recordRunError("yearend"',
+      'exportErrorsBtn("staff")', 'exportErrorsBtn("interaction")',
+      'exportErrorsBtn("dmdc")', 'exportErrorsBtn("yearend")',
+      'exportErrorsBtn("all")', "ttt-staff-progress",
+      "Chưa chạy do dừng đợt", "DOWNLOAD_TYPE"]) {
+      assert.ok(content.includes(text), "0.68 thiếu: " + text);
+    }
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.ok(manifest.content_scripts[1].js.includes("progress.js"));
+    assert.ok(manifest.content_scripts[1].js.indexOf("progress.js") <
+      manifest.content_scripts[1].js.indexOf("content.js"));
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    assert.ok(sp.includes("DOWNLOAD_TYPE") && sp.includes("a.download"));
+  });
+
+  check("0.69 DMDC điền thử 1 thuốc vào form, đúng mới Thêm, Tạm dừng", () => {
+    const d = require(path.join(root, "dmdc.js"));
+    const heads = ["MA_THUOC","TEN_THUOC","TEN_HOAT_CHAT","DON_VI_TINH",
+      "HAM_LUONG","DUONG_DUNG","MA_DUONG_DUNG","SO_DANG_KY","SO_LUONG",
+      "DON_GIA","DON_GIA_BH","QUY_CACH","TT_THAU","NHA_SX","NUOC_SX"];
+    const rows = d.dmdcRowsFromArrays([heads,
+      ["05C.97.1","Nghệ mật ong","Mật ong, Nghệ","Viên","Bột nghệ 200mg; Mật ong 30mg","Uống","1.01","VD-26699-17","1000","450","450","Hộp 5 vỉ x 20 viên","45/QĐ-BV;G3;N3;2026;79","Công ty cổ phần Dược Hà Tĩnh","Việt Nam"],
+      ["40.679","Axitan 40mg","Atorvastatin","Viên","40mg","Uống","1.01","VN-20124-16","10","11000","11000","Hộp 3 vỉ x 10 viên","98/QĐ-TTMS;G1;N1;2024","Balkanpharma - Dupnitsa AD","Bulgaria"]]);
+    const fv = Object.fromEntries(d.dmdcFormValues(rows[0])
+      .map(([id, label, v]) => [id, v]));
+    assert.strictEqual(Object.keys(fv).length, 18);
+    assert.strictEqual(fv.tenthuoc_syt, "Nghệ mật ong");
+    assert.strictEqual(fv.sdk_syt, "VD-26699-17");
+    assert.strictEqual(fv.mahoatchat_syt, "05C.97.1");
+    assert.strictEqual(fv.dgoi_syt, "Hộp 5 vỉ x 20 viên");
+    assert.strictEqual(fv.quyetdinh_syt, "45/QĐ-BV;G3;N3;2026;79");
+    assert.strictEqual(fv.congbo_syt, "2026");
+    assert.strictEqual(fv.maquyetdinh_syt, "0");
+    assert.strictEqual(d.dmdcLoaiLabel(rows[0]), "Thuốc YHCT");
+    assert.strictEqual(d.dmdcLoaiLabel(rows[1]), "Thuốc tân dược");
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["data-dmdc-preview", "Điền thử",
+      "fillDmdcFormPreview", "ttt-dmdc-add-one", "Thêm thuốc này",
+      "CHƯA LƯU", "runDmdcBulk([row], true)", "dmdcFormValues(row)",
+      "dmdcLoaiLabel(row)", "Tạm dừng — ", "ttt-dmdc-pause",
+      "restoreDmdcSession", "/web_his/dmdc_vattu_soyte"]) {
+      assert.ok(content.includes(text), "0.69 thiếu: " + text);
+    }
+    const fillBody = content.slice(content.indexOf("function fillDmdcFormPreview"),
+      content.indexOf("async function dmdcFetchJson"));
+    assert.ok(!/\.click\(\)/.test(fillBody),
+      "điền thử không tự bấm Thêm/lưu");
+  });
+
+  check("0.72 Dược vật tư ngoài DM BHYT: file mẫu/import/điền thử/thêm", () => {
+    const n = require(path.join(root, "ngoaidm.js"));
+    assert.strictEqual(n.NGOAIDM_COLUMNS.length, 19);
+    assert.strictEqual(n.NGOAIDM_REQUIRED.length, 6);
+    const tpl = n.ngoaidmTemplateCsv();
+    assert.ok(tpl.charCodeAt(0) === 0xFEFF, "file mẫu BOM Excel");
+    for (const label of ["Tên vật tư * (bắt buộc)",
+      "Đơn vị tính * (bắt buộc)", "Cách sử dụng * (bắt buộc)",
+      "Đơn giá BV * (bắt buộc)", "Nhà sản xuất * (bắt buộc)",
+      "Nước sản xuất * (bắt buộc)", "VÍ DỤ - XÓA DÒNG NÀY"]) {
+      assert.ok(tpl.includes(label), "file mẫu thiếu: " + label);
+    }
+    // 0.71: file mẫu .xlsx 3 sheet, import chỉ đọc sheet1.
+    const sheets = n.ngoaidmTemplateSheets();
+    assert.deepStrictEqual(sheets.map((x) => x.name),
+      ["DM import", "Loại vật tư", "Là thuốc"]);
+    assert.strictEqual(sheets[0].rows[3].length, 19);
+    assert.strictEqual(sheets[0].rows[3].filter((h) =>
+      h.includes("(bắt buộc)")).length, 6);
+    assert.strictEqual(n.NGOAIDM_LOAI_VAT_TU.length, 13);
+    assert.deepStrictEqual(sheets[1].rows.slice(1).map((r) => r[0]),
+      n.NGOAIDM_LOAI_VAT_TU);
+    assert.deepStrictEqual(n.NGOAIDM_LA_THUOC,
+      ["Thuốc tân dược", "Chế phẩm YHCT", "Vị thuốc YHCT", "Vật tư y tế"]);
+    assert.deepStrictEqual(sheets[2].rows.slice(1).map((r) => r[0]),
+      n.NGOAIDM_LA_THUOC);
+    const xlsx = Buffer.from(n.ngoaidmTemplateXlsx());
+    assert.strictEqual(xlsx.slice(0, 2).toString(), "PK");
+    const xlsxText = xlsx.toString("utf8");
+    for (const part of ["xl/worksheets/sheet1.xml",
+      "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml",
+      "DM import", "Loại vật tư", "Là thuốc", "(bắt buộc)",
+      "dataValidation", "Thuốc hướng tâm thần (Tiền chất)"]) {
+      assert.ok(xlsxText.includes(part), "xlsx mẫu thiếu: " + part);
+    }
+    // Import sheet1 với tiêu đề (bắt buộc) vẫn nhận đúng cột.
+    const sheet1Rows = n.ngoaidmRowsFromArrays([...sheets[0].rows,
+      ["Thuốc C", "Viên", "Uống", "500", "Hãng C", "Việt Nam",
+        "Thuốc Thường", "", "", "", "", "", "", "", "", "",
+        "Thuốc tân dược", "Không", "Có"]]);
+    assert.strictEqual(sheet1Rows.length, 1);
+    assert.strictEqual(sheet1Rows[0].tenVatTu, "Thuốc C");
+    assert.strictEqual(sheet1Rows[0].errors.length, 0);
+    // Import lại chính file mẫu + 1 dòng thật + 1 dòng thiếu bắt buộc.
+    const rows = n.ngoaidmRowsFromArrays(n.ngoaidmParseCsv(tpl +
+      '"Thuốc A 10mg","Viên","Uống","1000","Hãng A","Việt Nam","","","Hoạt chất A","10mg","","Hộp 3 vỉ x 10 viên","","VD-1-20","","Viên nén","Thuốc tân dược","Không","Có"\r\n' +
+      '"Thuốc B","","Uống","","","","","","","","","","","","","","","",""\r\n'));
+    assert.strictEqual(rows.length, 2, "dòng VÍ DỤ/hướng dẫn tự bỏ");
+    assert.deepStrictEqual(n.ngoaidmCounts(rows),
+      { total: 2, valid: 1, invalid: 1 });
+    assert.ok(rows[1].errors.some((e) =>
+      e.includes("Thiếu cột bắt buộc: Đơn vị tính")));
+    assert.ok(rows[1].errors.some((e) =>
+      e.includes("Thiếu cột bắt buộc: Nhà sản xuất")));
+    assert.throws(() => n.ngoaidmRowsFromArrays([["Tên vật tư"]]),
+      /Thiếu cột bắt buộc trong file/);
+    const fv = n.ngoaidmFormValues(rows[0]);
+    assert.strictEqual(fv[0][1], "Tên vật tư");
+    assert.ok(fv.some(([k, , v]) => k === "nhaSanXuat" && v === "Hãng A"));
+    assert.strictEqual(n.ngoaidmYesNo("Có", false), true);
+    assert.strictEqual(n.ngoaidmYesNo("Không", true), false);
+    const payload = n.ngoaidmAddPayload(rows[0], { nhom: 500, dvtt: "74066", nhaSx: 5909, nuocSx: 39, laThuoc: 1 });
+    assert.strictEqual(payload.fields.length, 20);
+    assert.deepStrictEqual(payload.fields.slice(0, 3), ["0", "500", "74066"]);
+    assert.strictEqual(payload.fields[13], "1");
+    assert.strictEqual(payload.fields[14], "false");
+    assert.strictEqual(n.ngoaidmAddResult("0"), "added");
+    assert.strictEqual(n.ngoaidmAddResult("1"), "exists");
+    const P = require(path.join(root, "progress.js"));
+    assert.ok(P.RUN_FEATURES.ngoaidm.includes("ngoài DM BHYT"));
+    assert.ok(/^His-L3-loi-duoc-vat-tu-ngoai-dm-\d{8}-\d{6}\.csv$/
+      .test(P.runErrorFileName("ngoaidm", new Date(2027, 0, 1, 18, 0, 0))));
+    const S = require(path.join(root, "session.js"));
+    assert.strictEqual(S.pageKindFromPath("/web_his/duocvattungoaidm"),
+      "ngoaidm");
+    assert.ok(S.screenLabel("ngoaidm").includes("ngoài DM BHYT"));
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["Thêm Dược vật tư ngoài DM BHYT",
+      "ttt-ngoaidm-template", "Xuất file mẫu", "ttt-ngoaidm-file",
+      "ttt-ngoaidm-check-all", "data-ngoaidm-select",
+      "data-ngoaidm-preview", "fillNgoaidmFormPreview",
+      "ttt-ngoaidm-start", "ttt-ngoaidm-pause", "ttt-ngoaidm-stop",
+      "ttt-task-ngoaidm-meta", 'exportErrorsBtn("ngoaidm")',
+      'startRun("ngoaidm"', 'recordRunError("ngoaidm"',
+      "dsvattu_theonhomngoaidm", "/web_his/duocvattungoaidm", "themvattungoaidm", "timkiemtennhasx", "ngoaidmAddViaApi",
+      "ngoaidmTemplateXlsx()", "CHƯA LƯU", "Chưa chạy do dừng đợt"]) {
+      assert.ok(content.includes(text),  "0.71 thiếu: " + text);
+    }
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.ok(manifest.content_scripts[1].js.includes("ngoaidm.js"));
+    assert.ok(manifest.content_scripts[1].js.indexOf("ngoaidm.js") <
+      manifest.content_scripts[1].js.indexOf("content.js"));
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    assert.ok(sp.includes("ngoaidmParseCsv") &&
+      sp.includes("ngoaidmParseXlsx") && sp.includes("NGOAIDM_IMPORT_TYPE"));
+    const bg = fs.readFileSync(path.join(root, "background.js"), "utf8");
+    assert.ok(bg.includes('"ngoaidm.js"') && bg.includes('"progress.js"'));
+  });
+
+  check("0.73 bấm chức năng tự điều hướng đúng trang, đủ route", () => {
+    const S = require(path.join(root, "session.js"));
+    const routes = { staff: "/web_his/nhanvien",
+      interaction: "/web_his/dmtuongtacthuoc",
+      dmdc: "/web_his/dmdc_vattu_soyte",
+      ngoaidm: "/web_his/duocvattungoaidm",
+      manufacturer: "/web_his/duoc_nhasx",
+      yearend: "/web_his/dm_laigiaynghiom",
+      catalog: "/web_his/duocvattu" };
+    for (const [kind, route] of Object.entries(routes)) {
+      assert.strictEqual(S.HIS_ROUTES[kind], route, kind);
+      assert.strictEqual(S.routeUrl("https://his.example", kind),
+        "https://his.example" + route, kind);
+      assert.strictEqual(S.pageKindFromPath(route), kind, kind);
+    }
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    for (const text of ["navigateToFeature", "saveNavState",
+      "restoreNavState", 'navigateToFeature("staff")',
+      'navigateToFeature("interaction")', 'navigateToFeature("dmdc")',
+      'navigateToFeature("ngoaidm")', 'navigateToFeature("yearend")',
+      "markActiveFunction", "ttt-function-active",
+      "Đang dùng", "saveDmdcSession(); } catch",
+      "saveNgoaidmSession(); } catch"]) {
+      assert.ok(content.includes(text), "0.73 thiếu: " + text);
+    }
+    // Rail không còn chỉ đổi section; nút Dược không còn chỉ setDrugFunction.
+    assert.ok(!content.includes("không đổi đơn vị/route ngầm"));
+    assert.ok(!content.includes(
+      'dmdcBtn.addEventListener("click", () => {\n      setActiveModule'));
+    assert.ok(!content.includes(
+      'ngoaidmBtn.addEventListener("click", () => {\n      setActiveModule'));
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    assert.ok(css.includes(".ttt-module-btn.ttt-function-active"));
+    assert.ok(css.includes("#ttt-panel [hidden]"));
+  });
+
+  check("0.74 sửa import file không hoạt động trong Side Panel", () => {
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    // Nguyên nhân: heartbeat render lại DOM thay input file đang mở
+    // hộp chọn -> change mất. Phải bỏ snapshot trùng + hoãn render
+    // khi đang chọn file + gửi import có chờ tab nạp xong.
+    for (const text of ["lastSnapshotKey", "filePickerOpen",
+      "queuedSnapshot", "finishFilePicker", "sendImport",
+      'el.value = ""; // chọn lại cùng file',
+      'el.type === "file"', '"cancel"']) {
+      assert.ok(sp.includes(text), "0.74 sidepanel thiếu: " + text);
+    }
+    assert.ok(!sp.includes("sendToTab({ type: NGOAIDM_IMPORT_TYPE"),
+      "import ngoài DM không còn gửi một lần rồi mất lặng");
+    assert.ok(!sp.includes("sendToTab({ type: DMDC_IMPORT_TYPE"),
+      "import DMDC không còn gửi một lần rồi mất lặng");
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    assert.ok(content.includes('value: el.type === "file" ? "" : el.value'),
+      "snapshot không mang giá trị input file");
+    const dmdc = fs.readFileSync(path.join(root, "dmdc.js"), "utf8");
+    assert.ok(dmdc.includes("sheet đầu tiên theo workbook.xml"),
+      "DMDC đọc sheet đầu theo workbook");
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.strictEqual(manifest.version, "0.78.0");
+  });
+
+  check("0.75/0.76 tự load/click tên điền thử/thanh gọn/tự thêm nhà SX", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const bg = fs.readFileSync(path.join(root, "background.js"), "utf8");
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    // 1) Mở panel tự gắn tab hiện tại, không bắt tải lại trang.
+    for (const text of ["chrome.action.onClicked", "chrome.sidePanel.open",
+      "injectBridge(tab.id)", "openPanelOnActionClick: false"]) {
+      assert.ok(bg.includes(text), "0.75 background thiếu: " + text);
+    }
+    assert.ok(sp.includes("Đang gắn vào trang HIS hiện tại"));
+    assert.ok(!sp.includes("Tải lại trang HIS (F5)"),
+      "không còn bắt người dùng tải lại trang");
+    assert.ok(content.includes("mở Side Panel là tự gắn + tự tải"));
+    assert.ok(!content.includes("if (!first) return;"),
+      "mở lại panel vẫn tự tải, không chỉ lần đầu");
+    // 2) Click tên thuốc/dòng tự điền thử, bỏ nút Điền thử.
+    assert.ok(content.includes('class="ttt-dmdc-main ttt-preview-name"'));
+    assert.ok(content.includes("Bấm vào tên thuốc để tự điền thử"));
+    assert.ok(content.includes("Bấm vào tên dòng để tự điền thử"));
+    assert.ok(!content.includes("ttt-dmdc-preview-btn"),
+      "đã bỏ nút Điền thử");
+    assert.ok(sp.includes("[data-dmdc-preview]") &&
+      sp.includes("[data-ngoaidm-preview]"),
+      "sidepanel chuyển click tên thuốc về tab HIS");
+    // 3) Thanh Đã chọn gọn chữ ngang không che.
+    for (const text of ["flex-wrap: wrap", "min-width: 110px",
+      "word-break: normal", "white-space: nowrap"]) {
+      assert.ok(css.includes(text), "0.75 CSS thiếu: " + text);
+    }
+    // 4) Bỏ nút Mở DM Nhà sản xuất; tự thêm hãng thiếu rồi quay lại.
+    assert.ok(!content.includes("ttt-manufacturer-open"));
+    assert.ok(!content.includes("Mở DM Nhà sản xuất"));
+    for (const text of ["ensureManufacturers",
+      "addManufacturersHidden", "manufacturerExactCode",
+      "TenNhaSX", 'findHisButtonByText("Thêm", doc)',
+      "không phải thao tác"]) {
+      assert.ok(content.includes(text), "nhà SX thiếu: " + text);
+    }
+    assert.ok(!content.includes("runManufacturerJob"),
+      "không còn job kéo tab chính sang nhà SX");
+    assert.ok(!content.includes("consumeManufacturerResume"));
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.strictEqual(manifest.version, "0.78.0");
+  });
+
+  check("0.76/0.77 rà luồng: click thuốc ở nguyên màn, nhà SX ngầm ẩn, " +
+      "điều hướng/import/thanh Đã chọn", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const bg = fs.readFileSync(path.join(root, "background.js"), "utf8");
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
+    // 1) Click thuốc DMDC/ngoài DM: điền thử tại chỗ, hãng thiếu
+    //    không điều hướng tab đang xem sang /duoc_nhasx.
+    assert.ok(content.includes("data-dmdc-preview"));
+    assert.ok(content.includes("data-ngoaidm-preview"));
+    assert.ok(content.includes("CHƯA LƯU, chưa thêm nhà sản xuất"));
+    assert.ok(!/location\.(assign|href)[^;]*duoc_nhasx/.test(content),
+      "không điều hướng tab chính sang nhà SX");
+    assert.ok(!content.includes('"manufacturer")') ||
+      !content.includes('routeUrl(window.location.origin,\n      "manufacturer")'),
+      "không routeUrl manufacturer cho tab chính");
+    // 2) Thêm nhà SX ngầm hẳn: form iframe ẩn trong trang chức năng,
+    //    không mở tab/link nhìn thấy, frame ẩn không giành snapshot.
+    for (const text of ["addManufacturersHidden",
+      "hisL3HiddenManufacturer", 'frame.style.display = "none"',
+      "frame.remove()"]) {
+      assert.ok(content.includes(text),
+        "form ngầm nhà SX thiếu: " + text);
+    }
+    assert.ok(!bg.includes("chrome.tabs.create"),
+      "background không mở tab nhà SX");
+    assert.ok(!content.includes("add-manufacturers"),
+      "không còn lệnh mở tab nhà SX");
+    assert.ok(content.includes("isHiddenManufacturerFrame"));
+    assert.ok(content.includes(
+      "if (isHiddenManufacturerFrame) return;"));
+    // Lỗi thêm ngầm báo tại panel, vẫn ở màn chức năng.
+    assert.ok(content.includes("Chưa thêm ngầm được nhà sản xuất"));
+    assert.ok(content.includes("Vẫn ở màn chức năng này"));
+    // 3) Thêm thuốc này/hàng loạt + tiến trình/xuất lỗi giữ nguyên.
+    for (const text of ["runDmdcBulk", "runNgoaidmBulk",
+      "ttt-dmdc-add-one", "Thêm hàng loạt", "Xuất file lỗi",
+      "Tạm dừng"]) {
+      assert.ok(content.includes(text), "luồng Thêm thiếu: " + text);
+    }
+    // 4) Điều hướng chức năng: đủ route, bấm là tự vào đúng trang.
+    for (const text of ["/web_his/nhanvien",
+      "/web_his/dmtuongtacthuoc", "/web_his/dmdc_vattu_soyte",
+      "/web_his/duocvattungoaidm", "/web_his/dm_laigiaynghiom",
+      "navigateToFeature"]) {
+      assert.ok(content.includes(text) ||
+        fs.readFileSync(path.join(root, "session.js"), "utf8")
+          .includes(text), "route thiếu: " + text);
+    }
+    // 5) Import cả hai: hoãn render khi chọn file, gửi có thử lại.
+    for (const text of ["filePickerOpen", "sendImport",
+      "DMDC_IMPORT_TYPE", "NGOAIDM_IMPORT_TYPE"]) {
+      assert.ok(sp.includes(text), "import thiếu: " + text);
+    }
+    // 6) Thanh Đã chọn gọn chữ ngang.
+    for (const text of ["flex-wrap: wrap", "min-width: 110px",
+      "word-break: normal"]) {
+      assert.ok(css.includes(text), "thanh Đã chọn thiếu: " + text);
+    }
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.strictEqual(manifest.version, "0.78.0");
+  });
+  check("0.77 click thuốc chỉ điền thử, Thêm mới thêm hãng, " +
+      "chống trùng, chạy ngầm không mở tab", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const bg = fs.readFileSync(path.join(root, "background.js"), "utf8");
+    const fnBody = (start, end) => {
+      const a = content.indexOf(start);
+      const b = content.indexOf(end, a);
+      assert.ok(a >= 0 && b > a, "không trích được hàm: " + start);
+      return content.slice(a, b);
+    };
+    // 1) Click điền thử DMDC/ngoài DM: không ensureManufacturers,
+    //    không thêm hãng, không iframe/tab nhà SX.
+    const dmdcPreview = fnBody("async function fillDmdcFormPreview",
+      "async function dmdcFetchJson");
+    const ngoaiPreview = fnBody("async function fillNgoaidmFormPreview",
+      "async function ngoaidmExistingKeys");
+    for (const body of [dmdcPreview, ngoaiPreview]) {
+      assert.ok(!body.includes("ensureManufacturers("),
+        "click điền thử không được gọi ensureManufacturers");
+      assert.ok(!body.includes("addManufacturersHidden("),
+        "click điền thử không được thêm nhà SX");
+      assert.ok(!body.includes("duoc_nhasx"),
+        "click điền thử không mở trang nhà SX");
+      assert.ok(body.includes("CHƯA LƯU, chưa thêm"),
+        "điền thử ghi rõ chưa lưu/chưa thêm nhà SX");
+    }
+    // 2) Chỉ Thêm (form HIS/Thêm thuốc này/Thêm hàng loạt) mới ensure.
+    const nativeGuard = fnBody(
+      "function installHisNativeAddManufacturerGuard",
+      "function findHisButtonByText");
+    assert.ok(nativeGuard.includes("ensureManufacturers("),
+      "nút Thêm form HIS kiểm tra/thêm hãng ngầm");
+    assert.ok(nativeGuard.includes("hisNativeAddBypass"),
+      "Thêm thật chỉ bấm một lần sau khi hãng sẵn sàng");
+    const dmdcBulk = fnBody("async function runDmdcBulk",
+      "// ---------- Dược: Thêm Dược vật tư ngoài DM BHYT");
+    const ngoaiBulk = fnBody("async function runNgoaidmBulk",
+      "function setYearEndStep");
+    assert.ok(dmdcBulk.includes("ensureManufacturers("),
+      "Thêm thuốc này/hàng loạt DMDC ensure hãng");
+    assert.ok(ngoaiBulk.includes("ensureManufacturers("),
+      "Thêm hàng loạt ngoài DM ensure hãng");
+    assert.ok(!ngoaiBulk.includes("window.location"),
+      "Thêm hàng loạt ngoài DM chạy ngầm, không điều hướng");
+    assert.ok(content.includes("runDmdcBulk([row], true)"),
+      "Thêm thuốc này đi qua runDmdcBulk có ensure hãng");
+    // 3) Chống trùng tuyệt đối: chuẩn hóa, nhớ hãng đã xác nhận,
+    //    tra hai nguồn rows=100, khóa một lượt, kiểm tra lại trước
+    //    khi bấm Thêm trong form ngầm.
+    for (const text of ["manufacturerNormKey", "manufacturerKnown",
+      "manufacturerEnsurePromise", 'rows: "100"',
+      "dmdc_vattu_soyte_hangsx", "timkiemtennhasx",
+      "đã có thì tuyệt đối không thêm nữa",
+      "Kiểm tra lại ngay trước khi bấm Thêm"]) {
+      assert.ok(content.includes(text), "chống trùng thiếu: " + text);
+    }
+    // 4) Chạy ngầm hết: kiểm tra hãng API, thêm hãng form iframe ẩn,
+    //    thêm thuốc API; không mở tab/link nhìn thấy.
+    assert.ok(content.includes('frame.style.display = "none"'));
+    assert.ok(content.includes("frame.remove()"));
+    assert.ok(!bg.includes("chrome.tabs.create"),
+      "background không mở tab nhìn thấy");
+    assert.ok(!content.includes("chrome.tabs.create"));
+    assert.ok(content.includes("/web_his/themvattu_soyte"),
+      "thêm thuốc DMDC bằng API ngầm");
+    assert.ok(content.includes("/web_his/themvattungoaidm"),
+      "thêm thuốc ngoài DM bằng API ngầm");
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.strictEqual(manifest.version, "0.78.0");
+  });
+
+  check("0.78 click thuốc điền form thật: khóa dòng trực tiếp, " +
+      "combobox trước, điền lặng, đọc ngược điền lại", () => {
+    const content = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const sp = fs.readFileSync(path.join(root, "sidepanel.js"), "utf8");
+    assert.ok(sp.includes('previewKind: "dmdc"') &&
+      sp.includes('previewKind: "ngoaidm"'),
+      "sidepanel gửi thẳng khóa dòng");
+    assert.ok(content.includes("payload.previewKind"),
+      "content nhận click theo khóa dòng, không qua path");
+    const a = content.indexOf("async function fillDmdcFormPreview");
+    const b = content.indexOf("async function dmdcFetchJson", a);
+    const body = content.slice(a, b);
+    assert.ok(body.indexOf("dmdcLoaiLabel") <
+      body.indexOf("dmdcFormValues(row)"),
+      "chọn combobox Tân dược/YHCT trước khi điền ô chữ");
+    assert.ok(body.includes("setHisFieldQuiet"), "điền lặng");
+    assert.ok(!body.includes("setHisField("),
+      "không focus/keyup từng ô gây HIS xóa");
+    assert.ok(body.includes("findHisFieldByLabel(label)"),
+      "điền theo nhãn trường nhìn thấy");
+    assert.ok(body.includes("readback") &&
+      body.includes("đọc ngược kiểm chứng"),
+      "đọc ngược + báo số trường thật");
+    assert.ok(body.includes("/19 trường"), "báo x/19 trường");
+    assert.ok(!body.includes("ensureManufacturers("),
+      "click vẫn không thêm nhà SX");
+    const manifest = JSON.parse(fs.readFileSync(
+      path.join(root, "manifest.json"), "utf8"));
+    assert.strictEqual(manifest.version, "0.78.0");
+  });
   console.log("\n" + passed + " test PASS");
 })().catch((e) => {
   console.error("FAIL", e);

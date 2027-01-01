@@ -1,8 +1,8 @@
 // His L3 - VDH Tool — service worker.
 // Content script không được chạm trực tiếp chrome.storage.session (Chrome:
 // "Access to storage is not allowed from this context"), nên service worker
-// nhận message lưu trữ, mở quyền session cho content script, bấm icon
-// addon tắt/mở thẳng sidepanel (không popup) và thao tác
+// nhận message lưu trữ, mở quyền session cho content script, mở
+// Chrome Side Panel thật khi bấm icon và thao tác
 // chrome.storage.session thay. Chỉ khóa của chính addon mới được xử lý.
 // Mọi đường lỗi đều bắt tại chỗ để không ghi lỗi đỏ vào trang Lỗi.
 "use strict";
@@ -86,51 +86,71 @@ try {
   }
 } catch (_) { /* bỏ qua */ }
 
-// Bấm icon addon: tắt/mở thẳng sidepanel trong tab, không popup trung gian.
-// Trang đúng menu mà content script chưa chạy (mở trước khi cài/cập nhật)
-// thì tiêm panel bằng quyền activeTab + scripting rồi mở thẳng. File thư
-// viện đã bọc IIFE guard theo phiên bản nên tiêm lại không trùng const.
+// 0.75: bấm icon addon mở Side Panel thật VÀ tự gắn cầu nối vào tab
+// HIS hiện tại ngay trong cú bấm (activeTab), kể cả tab mở trước khi
+// cài/cập nhật addon — không bắt người dùng tải lại trang (F5).
+// openPanelOnActionClick phải tắt thì action.onClicked mới chạy.
+try {
+  if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+    const done = chrome.sidePanel.setPanelBehavior(
+      { openPanelOnActionClick: false });
+    if (done && done.catch) done.catch(() => {});
+  }
+} catch (_) { /* Chrome cũ không có sidePanel: bỏ qua */ }
+
+// Tab HIS mở trước khi cài/cập nhật addon chưa có content cầu nối:
+// sidepanel nhờ tiêm lại (api-hook MAIN world + thư viện + content).
 const PANEL_SCRIPT_FILES = [
   "synonyms.js", "data-byt.js", "matcher.js", "update.js", "session.js",
-  "form.js", "logo-data.js", "staff.js", "content.js",
+  "form.js", "logo-data.js", "staff.js", "yearend-units.js",
+  "yearend.js", "dmdc.js", "ngoaidm.js", "progress.js", "content.js",
 ];
-const handleActionClick =
-  typeof createActionClickHandler === "function"
-    ? createActionClickHandler({
-        sendToggle: (tabId) => chrome.tabs.sendMessage(tabId,
-          { type: TOGGLE_PANEL_MESSAGE_TYPE }),
-        sendSetVisible: (tabId, visible) => chrome.tabs.sendMessage(tabId,
-          { type: SET_PANEL_MESSAGE_TYPE, visible }),
-        injectPanel: async (tabId) => {
-          try {
-            await chrome.scripting.executeScript({
-              target: { tabId }, world: "MAIN", files: ["api-hook.js"],
-            });
-          } catch (_) { /* hook bắt API là phụ, panel vẫn mở được */ }
-          try {
-            await chrome.scripting.insertCSS({
-              target: { tabId }, files: ["panel.css"],
-            });
-          } catch (_) { /* CSS đã có từ content script thì bỏ qua */ }
-          await chrome.scripting.executeScript({
-            target: { tabId }, files: PANEL_SCRIPT_FILES,
-          });
-        },
-        setPanelHidden: (hidden) =>
-          chrome.storage.local.set({ [PANEL_HIDDEN_KEY]: hidden === true }),
-        setStaffAutoRun: () => chrome.storage.session.set({
-          [STAFF_AUTO_RUN_KEY]: { at: Date.now() },
-        }),
-        navigate: (tabId, url) => chrome.tabs.update(tabId, { url }),
-        reloadTab: (tabId) => chrome.tabs.reload(tabId),
-      })
-    : null;
+async function injectBridge(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId }, world: "MAIN", files: ["api-hook.js"],
+    });
+  } catch (_) { /* hook bắt API là phụ */ }
+  await chrome.scripting.executeScript({
+    target: { tabId }, files: PANEL_SCRIPT_FILES,
+  });
+}
 try {
-  if (handleActionClick && chrome.action && chrome.action.onClicked) {
+  if (chrome.action && chrome.action.onClicked) {
     chrome.action.onClicked.addListener((tab) => {
-      Promise.resolve()
-        .then(() => handleActionClick(tab))
-        .catch(() => {});
+      if (!tab || tab.id === undefined) return;
+      // Mở panel trong cùng cử chỉ bấm icon (user gesture).
+      try {
+        const opened = chrome.sidePanel && chrome.sidePanel.open
+          ? chrome.sidePanel.open({ tabId: tab.id }) : null;
+        if (opened && opened.catch) opened.catch(() => {});
+      } catch (_) { /* panel có thể đã mở */ }
+      if (/\/web_his\//.test(tab.url || "")) {
+        injectBridge(tab.id).catch(() => {});
+      }
+    });
+  }
+} catch (_) { /* bỏ qua */ }
+try {
+  if (chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (!message ||
+          message.type !== "his-l3-vdh-tool.inject-bridge" ||
+          message.tabId === undefined || message.tabId === null) {
+        return false;
+      }
+      if (sender && sender.id && chrome.runtime.id &&
+          sender.id !== chrome.runtime.id) return false;
+      (async () => {
+        await injectBridge(message.tabId);
+        sendResponse({ ok: true });
+      })().catch((e) => {
+        try {
+          sendResponse({ ok: false,
+            error: e && e.message ? e.message : String(e) });
+        } catch (_) { /* port đã đóng */ }
+      });
+      return true;
     });
   }
 } catch (_) { /* bỏ qua */ }

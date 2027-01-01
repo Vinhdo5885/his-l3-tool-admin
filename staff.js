@@ -3,7 +3,7 @@
 // đè lên globalThis mà không khai báo lại const ở phạm vi toàn cục.
 ;(function () {
 "use strict";
-const __hisL3ModuleVersion = "0.51.0";
+const __hisL3ModuleVersion = "0.67.0";
 const __hisL3Modules = globalThis.__hisL3VdhToolModules ||
   (globalThis.__hisL3VdhToolModules = {});
 if (__hisL3Modules.staff === __hisL3ModuleVersion) return;
@@ -965,7 +965,7 @@ function staffApiDiagnosticsText(captures, options) {
 function apiCaptureDiagnosticsText(captures) {
   return staffApiDiagnosticsText(captures, {
     title: "His L3 - VDH Tool — chẩn đoán Bắt API",
-    emptyText: "Đang tự bắt API… Thao tác Nhân viên/Dược, request sẽ tự hiện tại đây.",
+    emptyText: "Đang tự bắt API… Thao tác Nhân viên/Dược/Cuối năm, request sẽ tự hiện tại đây.",
     limit: 8,
     dedupeByEndpoint: false,
   });

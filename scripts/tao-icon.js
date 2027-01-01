@@ -109,4 +109,9 @@ for (const s of [16, 32, 48, 128]) {
   fs.writeFileSync(path.join(dir, "icons", `icon${s}.png`),
     s === img.w && s === img.h ? buf : resize(img, s));
 }
+// Workflow chi cp *.js/*.json/*.css/*.md vao dist/pkg, thieu sidepanel.html
+// (Side Panel that tu 0.62): tu chep tu thu muc cha khi dong ZIP.
+const htmlSrc = path.join(dir, "..", "..", "sidepanel.html");
+if (!fs.existsSync(path.join(dir, "sidepanel.html")) && fs.existsSync(htmlSrc))
+  fs.copyFileSync(htmlSrc, path.join(dir, "sidepanel.html"));
 console.log("Da sinh 4 icon PNG tu logo", img.w + "x" + img.h + ",", buf.length, "byte");

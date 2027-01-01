@@ -1,21 +1,28 @@
 {
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_title": "His L3 - VDH Tool 0.78"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
-      "matches": [
-        "*://*/web_his/duocvattu*",
-        "*://*/web_his/dmtuongtacthuoc*",
-        "*://*/web_his/nhanvien*"
-      ],
       "js": [
         "api-hook.js"
+      ],
+      "matches": [
+        "*://*/web_his/*"
       ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "css": [
-        "panel.css"
-      ],
       "js": [
         "synonyms.js",
         "data-byt.js",
@@ -25,17 +32,23 @@
         "form.js",
         "logo-data.js",
         "staff.js",
+        "yearend-units.js",
+        "yearend.js",
+        "dmdc.js",
+        "ngoaidm.js",
+        "progress.js",
         "content.js"
       ],
       "matches": [
-        "*://*/web_his/duocvattu*",
-        "*://*/web_his/dmtuongtacthuoc*",
-        "*://*/web_his/nhanvien*"
+        "*://*/web_his/*"
       ],
       "run_at": "document_idle"
     }
   ],
-  "description": "Tool admin HIS nhiều chức năng: Nhân viên - tự vào DM Nhân viên, tự tải danh sách, admin check chọn rồi reset mật khẩu hàng loạt; Dược - tự lấy danh mục thuốc tại đơn vị và gán tương tác theo Quyết định 5948/QĐ-BYT.",
+  "description": "Tool admin HIS nhiều chức năng: Nhân viên - tự vào DM Nhân viên, tự tải danh sách, admin check chọn rồi reset mật khẩu hàng loạt; Dược - tự lấy danh mục thuốc tại đơn vị và gán tương tác theo Quyết định 5948/QĐ-BYT; Cuối năm - tạo quyển số giấy nghỉ ốm hàng loạt cho các đơn vị đã check chọn, tạm ngưng quyển cũ, sửa tham số năm mới, khôi phục đơn vị gốc. Dược thêm thuốc vào DMDC SYT từ file Excel ánh xạ (mã 05 YHCT, còn lại Tân dược). Dược thêm Dược vật tư ngoài DM BHYT từ file mẫu Excel 3 sheet import.",
+  "host_permissions": [
+    "https://raw.githubusercontent.com/*"
+  ],
   "icons": {
     "128": "icons/icon128.png",
     "16": "icons/icon16.png",
@@ -44,25 +57,15 @@
   },
   "manifest_version": 3,
   "name": "His L3 - VDH Tool",
-  "version": "0.51.0",
-  "host_permissions": [
-    "https://raw.githubusercontent.com/*"
-  ],
   "permissions": [
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "sidePanel",
+    "tabs"
   ],
-  "action": {
-    "default_title": "His L3 - VDH Tool 0.51",
-    "default_icon": {
-      "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
-      "48": "icons/icon48.png",
-      "128": "icons/icon128.png"
-    }
-  },
-  "background": {
-    "service_worker": "background.js"
+  "version": "0.78.0",
+  "side_panel": {
+    "default_path": "sidepanel.html"
   }
 }

@@ -3,7 +3,7 @@
 // đè lên globalThis mà không khai báo lại const ở phạm vi toàn cục.
 ;(function () {
 "use strict";
-const __hisL3ModuleVersion = "0.51.0";
+const __hisL3ModuleVersion = "0.78.0";
 const __hisL3Modules = globalThis.__hisL3VdhToolModules ||
   (globalThis.__hisL3VdhToolModules = {});
 if (__hisL3Modules.session === __hisL3ModuleVersion) return;
@@ -21,6 +21,10 @@ const HIS_ROUTES = {
   catalog: "/web_his/duocvattu",
   interaction: "/web_his/dmtuongtacthuoc",
   staff: "/web_his/nhanvien",
+  dmdc: "/web_his/dmdc_vattu_soyte",
+  ngoaidm: "/web_his/duocvattungoaidm",
+  manufacturer: "/web_his/duoc_nhasx",
+  yearend: "/web_his/dm_laigiaynghiom",
 };
 const AUTO_RUN_KEY = "hisL3ToolAdmin.autoRunCatalog";
 const STAFF_AUTO_RUN_KEY = "hisL3ToolAdmin.autoRunStaff";
@@ -132,14 +136,28 @@ function pageKindFromPath(pathname) {
   if (path.includes("//")) return null;
   if (/^\/web_his\/duocvattu\/?$/.test(path)) return "catalog";
   if (/^\/web_his\/dmtuongtacthuoc\/?$/.test(path)) return "interaction";
+  if (/^\/web_his\/dmdc_vattu_soyte\/?$/.test(path)) return "dmdc";
+  if (/^\/web_his\/duocvattungoaidm\/?$/.test(path)) return "ngoaidm";
   if (/^\/web_his\/nhanvien\/?$/.test(path)) return "staff";
+  if (/^\/web_his\/dm_laigiaynghiom\/?$/.test(path)) return "yearend";
+  if (/^\/web_his\/duoc_nhasx\/?$/.test(path)) return "manufacturer";
+  // 0.61: mọi trang HIS còn lại vẫn hiện sidebar (kind "other");
+  // trước đây trả null nên content thoát sớm, không panel/danh sách.
+  if (/^\/web_his\/[^/]+\/?$/.test(path)) return "other";
   return null;
 }
 
 function screenLabel(kind) {
   if (kind === "catalog") return "Đang ở màn hình: DM - Dược - Vật tư";
   if (kind === "interaction") return "Đang ở màn hình: DM - Tương tác thuốc";
+  if (kind === "dmdc") return "Đang ở màn hình: DMDC SYT";
+  if (kind === "ngoaidm") return "Đang ở màn hình: Dược vật tư ngoài DM BHYT";
   if (kind === "staff") return "Đang ở màn hình: DM - Nhân viên";
+  if (kind === "yearend") {
+    return "Đang ở màn hình: Quyển lai giấy nghỉ ốm";
+  }
+  if (kind === "manufacturer") return "Đang ở màn hình: Nhà sản xuất";
+  if (kind === "other") return "Đang ở màn hình HIS";
   return "";
 }
 

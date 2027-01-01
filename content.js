@@ -1,4 +1,4 @@
-// His L3 - VDH Tool — bản test 0.51
+// His L3 - VDH Tool — bản test 0.78 (VDH Titanium Admin 2.0, Side Panel thật)
 // Luồng MỘT tab duy nhất: vào DM - Tương tác thuốc (Menu HIS/module)
 // addon tự Load DM một lần, nút Lấy DM vẫn giữ để tải lại khi cần; addon thử lấy
 // danh mục dược vật tư bằng API cùng domain ngay trong tab đó; nếu buộc
@@ -22,6 +22,12 @@
   // Chỉ chạy ở route chuẩn một dấu gạch chéo. Dạng // (link ẩn) không được
   // dùng để vào trang khi tài khoản không có quyền.
   const pageKind = pageKindFromPath(window.location.pathname);
+  // 0.77: form nhà sản xuất ngầm ẩn (iframe display:none trong trang
+  // chức năng đang hoạt động). Không mở tab/link nhìn thấy, không
+  // điều hướng tab người dùng; frame ẩn không gửi snapshot, không
+  // giành Side Panel.
+  const isHiddenManufacturerFrame =
+    /hisL3HiddenManufacturer/.test(window.location.hash || "");
   if (!pageKind) return;
   // Chống tiêm trùng: cùng phiên bản đã có panel thì bỏ qua; bản mới hơn
   // (cập nhật addon khi tab HIS đang mở) thì gỡ panel cũ mồ côi rồi dựng
@@ -29,9 +35,9 @@
   // nên tiêm lại không khai báo trùng const SYNONYMS/BYT_PAIRS/...
   const existingPanel = document.getElementById("ttt-panel");
   if (existingPanel &&
-      globalThis.__hisL3VdhToolContentVersion === "0.51.0") return;
+      globalThis.__hisL3VdhToolContentVersion === "0.78.0") return;
   if (existingPanel) existingPanel.remove();
-  globalThis.__hisL3VdhToolContentVersion = "0.51.0";
+  globalThis.__hisL3VdhToolContentVersion = "0.78.0";
 
   const state = {
     pageKind,
@@ -79,7 +85,9 @@
     theme: "light",
     themeChosen: false,
     gridCaptures: [],
-    panelVisible: true,
+    panelVisible: false,
+    sidepanelConnected: false,
+    autoDeferred: false,
     panelVisibilityTouched: false,
     catalogPartial: "",
     drugAutoLoadStarted: false,
@@ -88,11 +96,47 @@
     pendingAddQueue: null,
     addQueueContext: null,
     layVatTuCache: new Map(),
+    yearEndBooks: [],
+    yearEndOriginUnit: "",
+    yearEndSelected: new Set(),
+    yearEndFiltered: [],
+    yearEndLoaded: false,
+    yearEndLoading: false,
+    yearEndRunning: false,
+    yearEndPaused: false,
+    yearEndStopped: false,
+    activeModule: "staff",
+    drawerOpen: false,
+    drawerTab: "tasks",
+    apiFilter: "",
+    expandedPairKey: "",
+    yearEndStep: 1,
+    yearEndFailedUnits: [],
+    yearEndLastResult: null,
+    staffFailed: 0,
+    drugFunction: pageKind === "dmdc" ? "dmdc" : pageKind === "ngoaidm" ? "ngoaidm" : "interaction",
+    dmdcRows: [], dmdcSelected: new Set(), dmdcRunning: false,
+    dmdcPaused: false, dmdcStopped: false, dmdcFailed: 0,
+    dmdcTaskText: "", dmdcPreviewKey: "",
+    ngoaidmRows: [], ngoaidmSelected: new Set(), ngoaidmRunning: false,
+    ngoaidmPaused: false, ngoaidmStopped: false, ngoaidmFailed: 0,
+    ngoaidmTaskText: "", ngoaidmPreviewKey: "",
+    manufacturerKnown: new Map(), manufacturerEnsurePromise: null,
+    hisNativeAddBypass: false, hisNativeAddBusy: false,
+    staffTaskText: "",
+    taskHistory: [],
+    runs: {
+      staff: createRunProgress("staff", 0),
+      interaction: createRunProgress("interaction", 0),
+      dmdc: createRunProgress("dmdc", 0),
+      ngoaidm: createRunProgress("ngoaidm", 0),
+      yearend: createRunProgress("yearend", 0),
+    },
   };
 
   const currentVersion = (typeof chrome !== "undefined" && chrome.runtime &&
     chrome.runtime.getManifest)
-    ? chrome.runtime.getManifest().version : "0.51.0";
+    ? chrome.runtime.getManifest().version : "0.78.0";
   const updateChecker = createUpdateChecker({ currentVersion });
   // Lưu trữ qua service worker: content script chạm trực tiếp
   // chrome.storage.session bị Chrome chặn ("Access to storage is not
@@ -106,48 +150,185 @@
   // Tắt/mở sidepanel: mặc định mở ở đúng menu; người dùng tắt (nút đóng
   // hoặc bấm icon addon) thì ghi nhớ, reload/chuyển trang không tự bật
   // lại; bấm icon addon mới mở lại. Không còn popup trung gian.
-  function setPanelVisible(visible, save) {
+  function setPanelVisible(visible) {
+    // 0.62: panelVisible = Chrome Side Panel đang mở/kết nối. Không còn
+    // overlay trong trang HIS, không ghi nhớ trạng thái ẩn.
     state.panelVisible = visible !== false;
     state.panelVisibilityTouched = true;
-    if (els.panel) {
-      els.panel.classList.toggle("ttt-hidden", !state.panelVisible);
-    }
-    if (save !== false && typeof chrome !== "undefined" && chrome.storage &&
-        chrome.storage.local) {
-      try {
-        const done = chrome.storage.local.set(
-          { [PANEL_HIDDEN_KEY]: !state.panelVisible });
-        if (done && done.catch) done.catch(() => {});
-      } catch (_) { /* context cũ sau cập nhật addon: bỏ qua */ }
-    }
     return state.panelVisible;
+  }
+  // ---- Cầu nối Chrome Side Panel thật ----
+  // UI render trong sidepanel.html (panel của Chrome, không che trang).
+  // Content giữ cây panel tách rời (detached, không gắn vào document
+  // HIS), gửi snapshot HTML + trạng thái ô nhập cho sidepanel, nhận lại
+  // sự kiện click/input/change/scroll/keydown và phát vào đúng phần tử.
+  // Mọi luồng Nhân viên/Dược/Cuối năm giữ nguyên hành vi cũ.
+  const SIDEPANEL_SNAPSHOT_TYPE = "his-l3-vdh-tool.sidepanel-snapshot";
+  const SIDEPANEL_EVENT_TYPE = "his-l3-vdh-tool.sidepanel-event";
+  const SIDEPANEL_CONNECT_TYPE = "his-l3-vdh-tool.sidepanel-connect";
+  const SIDEPANEL_CLOSE_TYPE = "his-l3-vdh-tool.sidepanel-close";
+  const SIDEPANEL_COPY_TYPE = "his-l3-vdh-tool.sidepanel-copy";
+  const DMDC_IMPORT_TYPE = "his-l3-vdh-tool.dmdc-import";
+  const NGOAIDM_IMPORT_TYPE = "his-l3-vdh-tool.ngoaidm-import";
+  const DOWNLOAD_TYPE = "his-l3-vdh-tool.download-file";
+  let snapshotTimer = null;
+  function panelSnapshot() {
+    if (!els.panel) return null;
+    const clone = els.panel.cloneNode(true);
+    const logo = clone.querySelector(".ttt-logo");
+    if (logo) logo.removeAttribute("src");
+    const fields = [];
+    els.panel.querySelectorAll("input, select, textarea").forEach((el, i) => {
+      fields.push({ i, id: el.id || "",
+        value: el.type === "file" ? "" : el.value,
+        checked: !!el.checked, indeterminate: !!el.indeterminate,
+        disabled: !!el.disabled });
+    });
+    return { html: clone.outerHTML, fields,
+      theme: state.theme, pageKind,
+      url: window.location.href };
+  }
+  function sendPanelSnapshot() {
+    if (isHiddenManufacturerFrame) return;
+    const snap = panelSnapshot();
+    if (!snap) return;
+    try {
+      const done = chrome.runtime.sendMessage(
+        { type: SIDEPANEL_SNAPSHOT_TYPE, snapshot: snap });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* sidepanel chưa mở */ }
+  }
+  function schedulePanelSnapshot() {
+    if (snapshotTimer) return;
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      sendPanelSnapshot();
+    }, 60);
+  }
+  function resolvePanelPath(path) {
+    let node = els.panel;
+    for (const idx of path || []) {
+      if (!node || !node.children || !node.children[idx]) return null;
+      node = node.children[idx];
+    }
+    return node;
+  }
+  function dispatchSidepanelEvent(payload) {
+    // 0.78: click tên thuốc gửi thẳng khóa dòng, không qua đường dẫn
+    // vị trí phần tử (snapshot lệch cây là click mất lặng, form trống).
+    if (payload && payload.eventType === "click" && payload.previewKind) {
+      if (payload.previewKind === "dmdc") {
+        fillDmdcFormPreview(payload.previewKey).catch(() => {});
+        return true;
+      }
+      if (payload.previewKind === "ngoaidm") {
+        fillNgoaidmFormPreview(payload.previewKey).catch(() => {});
+        return true;
+      }
+    }
+    const el = resolvePanelPath(payload && payload.path);
+    if (!el) return false;
+    const type = payload.eventType;
+    if (type === "scroll") {
+      for (const k of ["scrollTop", "clientHeight", "scrollHeight"]) {
+        try {
+          Object.defineProperty(el, k,
+            { value: payload[k] || 0, configurable: true });
+        } catch (_) { /* bỏ qua */ }
+      }
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      return true;
+    }
+    if (payload.value !== undefined && "value" in el &&
+        el.type !== "checkbox" && el.type !== "radio") {
+      el.value = payload.value;
+    }
+    if (type === "click") {
+      el.click();
+    } else if (type === "keydown") {
+      el.dispatchEvent(new KeyboardEvent("keydown",
+        { key: payload.key || "", bubbles: true, cancelable: true }));
+    } else {
+      el.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+    schedulePanelSnapshot();
+    return true;
+  }
+  function onSidepanelConnected() {
+    state.sidepanelConnected = true;
+    setPanelVisible(true);
+    sendPanelSnapshot();
+    // 0.75: mở Side Panel là tự gắn + tự tải dữ liệu trang HIS hiện
+    // tại, không cần tải lại trang; heartbeat sau chỉ chạy khi chưa
+    // tải/chưa chạy nhờ các cờ guard bên dưới.
+    if (isHiddenManufacturerFrame || pageKind === "manufacturer") return;
+    if (pageKind === "staff" && !state.staffLoaded &&
+        !state.staffLoading && !state.staffRunning) {
+      setStaffMessage("Đang tự tải danh sách nhân viên…");
+      loadStaffList({ auto: true }).catch((err) => setStaffMessage(
+        err && err.message ? err.message : String(err), true));
+      return;
+    }
+    if (pageKind === "yearend" && !state.yearEndLoaded &&
+        !state.yearEndLoading) {
+      loadYearEnd().catch(() => {});
+      return;
+    }
+    if (pageKind === "interaction" && !state.drugAutoLoadStarted) {
+      state.drugPageRecognized = true;
+      resumePendingAddQueueOrAutoLoad().catch(() => {});
+      return;
+    }
+    // Sidepanel vừa mở: chạy phần tự động đã hoãn lúc trang tải.
+    if (state.autoDeferred) {
+      state.autoDeferred = false;
+      if (pageKind === "staff" && !state.staffLoaded &&
+          !state.staffLoading) {
+        setStaffMessage("Đang tự tải danh sách nhân viên…");
+        loadStaffList({ auto: true }).catch((err) => setStaffMessage(
+          err && err.message ? err.message : String(err), true));
+      } else if (pageKind === "catalog") {
+        (async () => {
+          if (storageArea && await consumeAutoRunAsync(storageArea)) {
+            state.drugPhase = "loading";
+            await setWorkflow("load");
+            run().catch(() => {});
+          }
+        })().catch(() => {});
+      } else {
+        resumePendingAddQueueOrAutoLoad().catch(() => {});
+      }
+    }
   }
   if (typeof chrome !== "undefined" && chrome.runtime &&
       chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (!message || (message.type !== TOGGLE_PANEL_MESSAGE_TYPE &&
-          message.type !== SET_PANEL_MESSAGE_TYPE)) return false;
+      if (!message) return false;
       if (sender && sender.id && chrome.runtime.id &&
           sender.id !== chrome.runtime.id) return false;
-      const visible = message.type === TOGGLE_PANEL_MESSAGE_TYPE
-        ? setPanelVisible(!state.panelVisible)
-        : setPanelVisible(message.visible !== false);
-      if (visible) resumePendingAddQueueOrAutoLoad().catch(() => {});
-      sendResponse({ ok: true, visible });
+      if (message.type === SIDEPANEL_CONNECT_TYPE) {
+        onSidepanelConnected();
+        sendResponse({ ok: true, pageKind });
+        return false;
+      }
+      if (message.type === DMDC_IMPORT_TYPE) {
+        state.sidepanelConnected = true; setPanelVisible(true);
+        handleDmdcImport(message.payload || {});
+        sendResponse({ ok: true }); return false;
+      }
+      if (message.type === NGOAIDM_IMPORT_TYPE) {
+        state.sidepanelConnected = true; setPanelVisible(true);
+        handleNgoaidmImport(message.payload || {});
+        sendResponse({ ok: true }); return false;
+      }
+      if (message.type === SIDEPANEL_EVENT_TYPE) {
+        state.sidepanelConnected = true;
+        setPanelVisible(true);
+        const ok = dispatchSidepanelEvent(message.payload || {});
+        sendResponse({ ok });
+        return false;
+      }
       return false;
-    });
-  }
-  if (typeof chrome !== "undefined" && chrome.storage &&
-      chrome.storage.onChanged) {
-    // Tắt/mở ở một tab thì các tab HIS khác theo cùng trạng thái.
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== "local" || !changes[PANEL_HIDDEN_KEY]) return;
-      const hidden = changes[PANEL_HIDDEN_KEY].newValue === true;
-      if (hidden === !state.panelVisible) return;
-      state.panelVisible = !hidden;
-      state.panelVisibilityTouched = true;
-      if (els.panel) els.panel.classList.toggle("ttt-hidden", hidden);
-      if (!hidden) resumePendingAddQueueOrAutoLoad().catch(() => {});
     });
   }
 
@@ -208,7 +389,7 @@
   // nhãn ngắn/tooltip; nút chính giữ icon kèm chữ rõ để tránh bấm nhầm.
   const svgIcon = (path) =>
     '<svg class="ttt-icon" viewBox="0 0 24 24" width="18" height="18" ' +
-    'fill="none" stroke="currentColor" stroke-width="2.4" ' +
+    'fill="none" stroke="currentColor" stroke-width="1.75" ' +
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     path + "</svg>";
   const ICONS = {
@@ -228,6 +409,12 @@
     key: svgIcon('<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-4 4 3 3m-6 0 2 2"/>'),
     plus: svgIcon('<path d="M12 5v14M5 12h14"/>'),
     open: svgIcon('<path d="M14 4h6v6m0-6-9 9M20 14v6H4V4h6"/>'),
+    users: svgIcon('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>'),
+    pill: svgIcon('<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>'),
+    calendar: svgIcon('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
+    tasks: svgIcon('<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>'),
+    activity: svgIcon('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'),
+    book: svgIcon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5Z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>'),
   };
 
   // ---------- Nhận diện trang ----------
@@ -302,9 +489,18 @@
     return signals >= 2;
   }
 
+  // Màn hình quyển lai giấy nghỉ ốm: form "Thông tin quyển lai giấy
+  // nghỉ ốm" + bảng "Danh sách quyển lai giấy nghỉ ốm".
+  function isYearEndPage() {
+    return pageKind === "yearend" &&
+      (pageTextIncludes("quyển lai giấy nghỉ ốm") ||
+        pageTextIncludes("Tên quyển biên lai"));
+  }
+
   function isRecognizedPage() {
     if (pageKind === "catalog") return isCatalogPage();
     if (pageKind === "staff") return isStaffPage();
+    if (pageKind === "yearend") return isYearEndPage();
     return isInteractionPage();
   }
 
@@ -768,27 +964,1580 @@
     }
   }
 
+  // ---------- Chrome Titanium: rail/drawer/action bar ----------
+
+  // 0.73: chức năng đang chọn nổi bật rõ (class + aria-current +
+  // badge Đang dùng); nội dung chức năng không chọn tự ẩn, chỉ hiện
+  // nội dung chức năng đang chọn cho gọn.
+  function markActiveFunction() {
+    if (!els.panel) return;
+    const activeKind = state.activeModule === "staff" ? "staff"
+      : state.activeModule === "yearend" ? "yearend" : state.drugFunction;
+    const btnOf = {
+      staff: ["#ttt-module-staff", "#ttt-module-staff-open"],
+      interaction: ["#ttt-module-interaction", "#ttt-module-interaction-open"],
+      dmdc: ["#ttt-module-dmdc"],
+      ngoaidm: ["#ttt-module-ngoaidm"],
+      yearend: ["#ttt-module-yearend", "#ttt-module-yearend-open"],
+    };
+    for (const [kind, selectors] of Object.entries(btnOf)) {
+      for (const sel of selectors) {
+        const btn = els.panel.querySelector(sel);
+        if (!btn) continue;
+        const on = kind === activeKind;
+        btn.classList.toggle("ttt-function-active", on);
+        if (on) btn.setAttribute("aria-current", "page");
+        else btn.removeAttribute("aria-current");
+        const badge = btn.querySelector(
+          ".ttt-active-badge, .ttt-soon-badge");
+        if (badge) {
+          badge.className = on ? "ttt-active-badge" : "ttt-soon-badge";
+          if (on) badge.textContent = "Đang dùng";
+          else if (kind === "dmdc") badge.textContent = "Mở DMDC SYT";
+          else if (kind === "ngoaidm") {
+            badge.textContent = "Mở Dược vật tư ngoài DM";
+          } else if (kind === "staff") badge.textContent = "Mở DM Nhân viên";
+          else if (kind === "interaction") {
+            badge.textContent = "Mở DM Tương tác thuốc";
+          } else if (kind === "yearend") {
+            badge.textContent = "Mở quyển lai giấy nghỉ ốm";
+          }
+        }
+      }
+    }
+  }
+  function setActiveModule(group) {
+    if (!["staff", "drug", "yearend"].includes(group)) return;
+    state.activeModule = group;
+    if (!els.panel) return;
+    const sections = {
+      staff: els.panel.querySelector("#ttt-staff-section"),
+      drug: els.panel.querySelector("#ttt-drug-section"),
+      yearend: els.panel.querySelector("#ttt-yearend-section"),
+    };
+    for (const [name, section] of Object.entries(sections)) {
+      if (section) section.hidden = name !== group;
+    }
+    els.panel.querySelectorAll("[data-module-group]").forEach((btn) => {
+      if (btn.getAttribute("data-module-group") === group) {
+        btn.setAttribute("aria-current", "page");
+      } else btn.removeAttribute("aria-current");
+    });
+    for (const name of ["staff", "drug", "yearend"]) {
+      const bar = els.panel.querySelector("#ttt-action-" + name);
+      if (bar) bar.hidden = name !== group;
+    }
+    markActiveFunction();
+    if (group === "yearend") {
+      renderYearEndUnits();
+      if (!state.yearEndLoaded && !state.yearEndLoading &&
+          pageKind === "yearend") {
+        loadYearEnd().catch(() => {});
+      }
+    }
+    renderChrome();
+  }
+  function setDrawerTab(tab) {
+    state.drawerTab = tab === "api" ? "api" : "tasks";
+    if (!els.panel) return;
+    const tasks = els.panel.querySelector("#ttt-drawer-tasks");
+    const api = els.panel.querySelector("#ttt-drawer-api");
+    if (tasks) tasks.hidden = state.drawerTab !== "tasks";
+    if (api) api.hidden = state.drawerTab !== "api";
+    const tabTasks = els.panel.querySelector("#ttt-tab-tasks");
+    const tabApi = els.panel.querySelector("#ttt-tab-api");
+    if (tabTasks) tabTasks.setAttribute("aria-selected",
+      state.drawerTab === "tasks" ? "true" : "false");
+    if (tabApi) tabApi.setAttribute("aria-selected",
+      state.drawerTab === "api" ? "true" : "false");
+    if (els.drawerTitle) {
+      els.drawerTitle.textContent = state.drawerTab === "api"
+        ? "Bắt API" : "Nhiệm vụ";
+    }
+    renderChrome();
+  }
+  function toggleDrawer(tab) {
+    if (!tab || (state.drawerOpen && state.drawerTab === tab)) {
+      state.drawerOpen = false;
+    } else {
+      state.drawerOpen = true;
+      setDrawerTab(tab);
+    }
+    if (els.drawer) els.drawer.hidden = !state.drawerOpen;
+    renderChrome();
+  }
+  function pushTaskHistory(text) {
+    state.taskHistory.unshift(text);
+    if (state.taskHistory.length > 10) state.taskHistory.pop();
+    renderChrome();
+  }
+  // 0.68: mọi chức năng có tiến trình Đang chạy x/tổng — Thành công,
+  // Đã có (nếu có), Lỗi + nút Xuất file lỗi (CSV mở bằng Excel) gồm
+  // dòng/mục lỗi + lý do từng dòng, ở section và trong Task Center.
+  function startRun(feature, total) {
+    const run = createRunProgress(feature, total);
+    run.running = true;
+    run.startedAt = new Date().toISOString();
+    state.runs[feature] = run;
+    renderRunProgress();
+    return run;
+  }
+  function updateRun(feature, patch) {
+    const run = state.runs[feature];
+    if (!run) return null;
+    Object.assign(run, patch || {});
+    run.done = Math.min(run.total,
+      (run.success || 0) + (run.already || 0) + (run.failed || 0) +
+      (run.remainingDone || 0));
+    renderRunProgress();
+    return run;
+  }
+  function recordRunError(feature, entry) {
+    const run = state.runs[feature];
+    if (run) addRunError(run, entry);
+    renderRunProgress();
+  }
+  function finishRun(feature, patch) {
+    const run = state.runs[feature];
+    if (!run) return null;
+    Object.assign(run, patch || {});
+    run.running = false;
+    run.finished = true;
+    run.finishedAt = new Date().toISOString();
+    run.done = Math.min(run.total,
+      (run.success || 0) + (run.already || 0) + (run.failed || 0) +
+      (run.remainingDone || 0));
+    renderRunProgress();
+    return run;
+  }
+  function renderRunProgress() {
+    if (!els.panel) return;
+    const map = {
+      staff: ["#ttt-staff-progress", "#ttt-task-staff-meta"],
+      interaction: [null, "#ttt-task-drug-meta"],
+      dmdc: ["#ttt-dmdc-progress", "#ttt-task-dmdc-meta"],
+      ngoaidm: ["#ttt-ngoaidm-progress", "#ttt-task-ngoaidm-meta"],
+      yearend: ["#ttt-yearend-progress", "#ttt-task-yearend-meta"],
+    };
+    for (const [feature, ids] of Object.entries(map)) {
+      const run = state.runs[feature];
+      const text = runProgressText(run);
+      for (const id of ids) {
+        if (!id) continue;
+        const el = els.panel.querySelector(id);
+        // Dòng tiến trình chính của Dược tương tác giữ nguyên mẫu cũ
+        // (Load DM ✓ — …) ở renderDrugProgress; Task Center hiện mẫu
+        // chung Đang chạy x/tổng — Thành công/Đã có/Lỗi.
+        if (el && (run.running || run.finished)) el.textContent = text;
+      }
+      els.panel.querySelectorAll(
+        '[data-export-errors="' + feature + '"]').forEach((btn) => {
+          btn.disabled = !run.errors.length;
+          btn.title = run.errors.length
+            ? "Xuất file lỗi " + run.errors.length +
+              " dòng (CSV mở bằng Excel)"
+            : "Chưa có dòng lỗi để xuất";
+          const label = btn.querySelector("span");
+          if (label) label.textContent = "Xuất file lỗi" +
+            (run.errors.length ? " (" + run.errors.length + ")" : "");
+        });
+    }
+    const allBtn = els.panel.querySelector('[data-export-errors="all"]');
+    if (allBtn) {
+      const n = runErrorCount(Object.values(state.runs));
+      allBtn.disabled = !n;
+      allBtn.title = n ? "Xuất file lỗi tất cả chức năng " + n +
+        " dòng (CSV mở bằng Excel)" : "Chưa có dòng lỗi để xuất";
+      const label = allBtn.querySelector("span");
+      if (label) label.textContent = "Xuất file lỗi tất cả" +
+        (n ? " (" + n + ")" : "");
+    }
+    schedulePanelSnapshot();
+  }
+  function exportRunErrors(feature) {
+    const runs = feature === "all"
+      ? Object.values(state.runs) : [state.runs[feature]];
+    if (!runErrorCount(runs)) return false;
+    const filename = runErrorFileName(feature);
+    const text = runErrorsCsv(runs);
+    // Side Panel tải file (blob trong panel Chrome); dự phòng tải
+    // thẳng từ trang HIS nếu sidepanel chưa nhận.
+    try {
+      const done = chrome.runtime.sendMessage(
+        { type: DOWNLOAD_TYPE, filename, text });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* dự phòng bên dưới */ }
+    try {
+      const url = URL.createObjectURL(new Blob([text],
+        { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (_) { /* sidepanel đã nhận message tải */ }
+    return true;
+  }
+  function exportErrorsBtn(feature) {
+    return '<button type="button" class="ttt-ghost-btn ttt-error-file" ' +
+      'data-export-errors="' + feature + '" disabled ' +
+      'aria-label="Xuất file lỗi" title="Chưa có dòng lỗi để xuất">' +
+      ICONS.download + "<span>Xuất file lỗi</span></button>";
+  }
+  function renderChrome() {
+    if (!els.panel || !els.actionSummary) return;
+    const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+    let summary = "";
+    if (state.activeModule === "staff") {
+      summary = (state.staffRunning || state.runs.staff.finished)
+        ? runProgressText(state.runs.staff)
+        : state.staffSelectedKeys.size
+          ? "Đã chọn " + fmt(state.staffSelectedKeys.size) + " người"
+          : state.staffLoaded ? "Chưa chọn nhân viên nào"
+            : "Đang tải danh sách nhân viên…";
+    } else if (state.activeModule === "drug" &&
+        state.drugFunction === "ngoaidm") {
+      summary = state.ngoaidmRunning
+        ? (els.ngoaidmProgress ? els.ngoaidmProgress.textContent : "Đang thêm dược vật tư…")
+        : state.ngoaidmRows.length
+          ? "Đã chọn " + fmt(state.ngoaidmSelected.size) + "/" +
+            fmt(state.ngoaidmRows.length) + " dược vật tư ngoài DM"
+          : "Xuất file mẫu Excel 3 sheet, điền sheet DM import rồi import để xem trước";
+    } else if (state.activeModule === "drug" &&
+        state.drugFunction === "dmdc") {
+      summary = state.dmdcRunning
+        ? (els.dmdcProgress ? els.dmdcProgress.textContent : "Đang thêm thuốc…")
+        : state.dmdcRows.length
+          ? "Đã chọn " + fmt(state.dmdcSelected.size) + "/" +
+            fmt(state.dmdcRows.length) + " thuốc DMDC SYT"
+          : "Import file Excel ánh xạ để xem trước";
+    } else if (state.activeModule === "drug") {
+      summary = (state.running || state.bulkRunning)
+        ? (els.progressLine ? els.progressLine.textContent : "Đang chạy…")
+        : state.loadDone
+          ? "Load DM ✓ · Đã chọn " + fmt(state.selectedPairKeys.size) +
+            "/" + fmt(state.pairRows.length) + " cặp"
+          : "Chưa Load DM — bấm icon Lấy DM";
+    } else if (state.yearEndRunning) {
+      summary = els.yearEndProgress && els.yearEndProgress.textContent
+        ? els.yearEndProgress.textContent : "Đang tạo quyển…";
+    } else if (state.yearEndStep === 3 && state.yearEndLastResult) {
+      const r = state.yearEndLastResult;
+      summary = "Thành công " + fmt(r.success) + " · Đã có " +
+        fmt(r.already) + " · Lỗi " + fmt(r.failed);
+    } else if (state.yearEndStep === 2) {
+      summary = "Xem trước " + fmt(state.yearEndSelected.size) +
+        " đơn vị · năm " + (els.yearEndYear ? els.yearEndYear.value : "");
+    } else {
+      summary = "Đã chọn " + fmt(state.yearEndSelected.size) + "/" +
+        fmt(yearEndUnits().length) + " đơn vị";
+    }
+    els.actionSummary.textContent = summary;
+    if (els.unit) els.unit.title = els.unit.textContent;
+    const errors = (state.addFailed || 0) + (state.staffFailed || 0) + (state.dmdcFailed || 0) + (state.ngoaidmFailed || 0) +
+      (state.yearEndFailedUnits ? state.yearEndFailedUnits.length : 0);
+    if (els.taskBadge) {
+      els.taskBadge.hidden = !errors;
+      els.taskBadge.textContent = errors > 99 ? "99+" : String(errors);
+    }
+    const railTasks = els.panel.querySelector("#ttt-rail-tasks");
+    const railApi = els.panel.querySelector("#ttt-rail-api");
+    if (railTasks) railTasks.setAttribute("aria-expanded",
+      state.drawerOpen && state.drawerTab === "tasks" ? "true" : "false");
+    if (railApi) railApi.setAttribute("aria-expanded",
+      state.drawerOpen && state.drawerTab === "api" ? "true" : "false");
+    if (els.taskStaffMeta && state.staffTaskText) {
+      els.taskStaffMeta.textContent = state.staffTaskText;
+    }
+    if (els.taskDmdcMeta && state.dmdcTaskText) {
+      els.taskDmdcMeta.textContent = state.dmdcTaskText;
+    }
+    if (els.taskNgoaidmMeta && state.ngoaidmTaskText) {
+      els.taskNgoaidmMeta.textContent = state.ngoaidmTaskText;
+    }
+    if (els.taskDrugMeta && els.progressLine &&
+        els.progressLine.textContent) {
+      els.taskDrugMeta.textContent = els.progressLine.textContent;
+    }
+    if (els.taskYearEndMeta) {
+      if (state.yearEndRunning && els.yearEndProgress) {
+        els.taskYearEndMeta.textContent = els.yearEndProgress.textContent;
+      } else if (state.yearEndLastResult) {
+        const r = state.yearEndLastResult;
+        els.taskYearEndMeta.textContent = "Đợt gần nhất: thành công " +
+          fmt(r.success) + ", đã có " + fmt(r.already) + ", lỗi " +
+          fmt(r.failed) + "/" + fmt(r.total) + " đơn vị.";
+      }
+    }
+    if (els.taskHistory) {
+      els.taskHistory.innerHTML = state.taskHistory.length
+        ? state.taskHistory.map((t) => "<div>" + esc(t) + "</div>").join("")
+        : "Chưa có đợt chạy nào xong trong phiên này.";
+    }
+    if (els.yearEndNext) {
+      els.yearEndNext.disabled = !state.yearEndSelected.size ||
+        state.yearEndRunning;
+      els.yearEndNext.title = state.yearEndSelected.size
+        ? "Xem trước trước khi chạy" : "Check chọn đơn vị trước";
+    }
+  }
+
+
+  // 0.73: bấm chức năng là tự điều hướng tab HIS hiện tại đến đúng
+  // trang của chức năng. Bản 0.72 chỉ đổi section trong panel (rail +
+  // nút chức năng Dược không gọi location) và HIS_ROUTES thiếu
+  // dmdc/ngoaidm nên routeUrl trả rỗng. Trước khi chuyển trang lưu
+  // import/lựa chọn vào sessionStorage để quay lại không mất.
+  const NAV_STATE_KEY = "hisL3.navState.v1";
+  function saveNavState() {
+    try { saveDmdcSession(); } catch (_) {}
+    try { saveNgoaidmSession(); } catch (_) {}
+    try {
+      window.sessionStorage.setItem(NAV_STATE_KEY, JSON.stringify({
+        staffSelected: [...state.staffSelectedKeys],
+        pairSelected: [...state.selectedPairKeys],
+        yearEndSelected: [...state.yearEndSelected],
+        yearEndYear: els.yearEndYear ? els.yearEndYear.value : "",
+        drugFunction: state.drugFunction,
+      }));
+    } catch (_) {}
+  }
+  function restoreNavState() {
+    try {
+      const raw = window.sessionStorage.getItem(NAV_STATE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (Array.isArray(data.staffSelected) && data.staffSelected.length) {
+        state.staffSelectedKeys = new Set(data.staffSelected);
+      }
+      if (Array.isArray(data.pairSelected) && data.pairSelected.length &&
+          !state.selectedPairKeys.size) {
+        state.selectedPairKeys = new Set(data.pairSelected);
+      }
+      if (Array.isArray(data.yearEndSelected) &&
+          data.yearEndSelected.length) {
+        state.yearEndSelected = new Set(data.yearEndSelected);
+      }
+      if (data.yearEndYear && els.yearEndYear) {
+        els.yearEndYear.value = data.yearEndYear;
+      }
+      renderYearEndUnits();
+    } catch (_) {}
+  }
+  async function navigateToFeature(kind) {
+    const moduleOf = { staff: "staff", yearend: "yearend",
+      interaction: "drug", dmdc: "drug", ngoaidm: "drug",
+      manufacturer: "drug" };
+    if (!moduleOf[kind]) return false;
+    if (kind === "manufacturer") {
+      setActiveModule("drug"); setDrugFunction("dmdc");
+    } else if (moduleOf[kind] === "drug") {
+      setActiveModule("drug"); setDrugFunction(kind);
+    } else setActiveModule(moduleOf[kind]);
+    saveNavState(); schedulePanelSnapshot();
+    if (pageKind === kind) {
+      if (kind === "interaction" && !state.drugAutoLoadStarted) {
+        autoLoadInteractionOnce().catch(() => {});
+      } else if (kind === "staff" && state.staffLoaded &&
+          els.staffSearch) els.staffSearch.focus();
+      else if (kind === "yearend") {
+        renderYearEndUnits();
+        if (!state.yearEndLoaded && !state.yearEndLoading) {
+          loadYearEnd().catch(() => {});
+        }
+      }
+      return false;
+    }
+    setPanelVisible(true);
+    try {
+      if (kind === "staff" && storageArea) {
+        await setStaffAutoRunAsync(storageArea);
+      }
+      if (kind === "interaction" && storageArea) {
+        await clearInteractionReturnAsync(storageArea);
+      }
+    } catch (_) { /* vẫn chuyển trang */ }
+    saveNavState();
+    window.location.assign(routeUrl(window.location.origin, kind));
+    return true;
+  }
+
+  // ---------- Dược: Thêm thuốc vào DMDC SYT (0.66, sửa ánh xạ 0.67) ----------
+  function setDrugFunction(fn) {
+    state.drugFunction = ["dmdc", "ngoaidm"].includes(fn) ? fn : "interaction";
+    if (els.dmdcBlock) els.dmdcBlock.hidden = state.drugFunction !== "dmdc";
+    if (els.ngoaidmBlock) {
+      els.ngoaidmBlock.hidden = state.drugFunction !== "ngoaidm";
+    }
+    if (els.interactionBlock) {
+      els.interactionBlock.hidden = state.drugFunction !== "interaction";
+    }
+    const dmdc = state.drugFunction === "dmdc";
+    const ngoaidm = state.drugFunction === "ngoaidm";
+    if (els.add) els.add.hidden = dmdc || ngoaidm;
+    if (els.pause) els.pause.hidden = dmdc || ngoaidm || !state.bulkRunning;
+    if (els.dmdcStart) els.dmdcStart.hidden = !dmdc;
+    if (els.dmdcAddOne) els.dmdcAddOne.hidden = !dmdc || !state.dmdcPreviewKey;
+    if (els.dmdcPause) els.dmdcPause.hidden = !dmdc || !state.dmdcRunning;
+    if (els.dmdcStop) els.dmdcStop.hidden = !dmdc || !state.dmdcRunning;
+    if (els.ngoaidmStart) els.ngoaidmStart.hidden = !ngoaidm;
+    if (els.ngoaidmPause) {
+      els.ngoaidmPause.hidden = !ngoaidm || !state.ngoaidmRunning;
+    }
+    if (els.ngoaidmStop) {
+      els.ngoaidmStop.hidden = !ngoaidm || !state.ngoaidmRunning;
+    }
+    markActiveFunction();
+    renderChrome(); schedulePanelSnapshot();
+  }
+  function dmdcLog(line) {
+    if (els.dmdcLog) {
+      const div = document.createElement("div"); div.textContent = line;
+      els.dmdcLog.appendChild(div);
+    }
+    schedulePanelSnapshot();
+  }
+  function renderDmdc() {
+    if (!els.dmdcList) return;
+    const counts = dmdcCounts(state.dmdcRows);
+    if (els.dmdcSummary) els.dmdcSummary.textContent = state.dmdcRows.length
+      ? "Tổng " + counts.total + " · YHCT (05) " + counts.yhct +
+        " · Tân dược " + counts.tanDuoc +
+        (counts.missing ? " · Thiếu mã " + counts.missing : "") +
+        (counts.duplicates.length
+          ? " · Trùng mã: " + counts.duplicates.join(", ") : "")
+      : "";
+    els.dmdcList.innerHTML = state.dmdcRows.map((r) =>
+      '<div class="ttt-dmdc-row' +
+      (state.dmdcPreviewKey === r.key ? " ttt-dmdc-previewing" : "") +
+      '" role="listitem">' +
+      '<input type="checkbox" data-dmdc-select="' + esc(r.key) + '"' +
+      (state.dmdcSelected.has(r.key) ? " checked" : "") +
+      ' aria-label="Chọn ' + esc(r.maThuoc + " " + r.tenThuoc) + '">' +
+      '<span class="ttt-dmdc-main ttt-preview-name" role="button" tabindex="0" ' +
+      'data-dmdc-preview="' + esc(r.key) + '" title="Bấm để điền thử vào form HIS" ' +
+      'aria-label="Điền thử ' + esc(r.tenThuoc) + ' vào form HIS"><strong>' +
+      esc(r.maThuoc || "(thiếu mã)") + " — " + esc(r.tenThuoc) +
+      '</strong><small>' +
+      esc(r.loai === "YHCT" ? "Thuốc YHCT" : "Tân dược") + " · " +
+      esc(r.hoatChat) + " · " + esc(r.hamLuong) + " · " +
+      esc(r.soDangKy) + '</small></span></div>').join("");
+    if (els.dmdcSelectedInfo) {
+      els.dmdcSelectedInfo.textContent = "Đã chọn " +
+        state.dmdcSelected.size + "/" + state.dmdcRows.length;
+    }
+    if (els.dmdcCheckAll) {
+      els.dmdcCheckAll.checked = state.dmdcRows.length > 0 &&
+        state.dmdcSelected.size === state.dmdcRows.length;
+      els.dmdcCheckAll.indeterminate = state.dmdcSelected.size > 0 &&
+        state.dmdcSelected.size < state.dmdcRows.length;
+    }
+    if (els.dmdcStart) {
+      els.dmdcStart.disabled = !state.dmdcSelected.size || state.dmdcRunning;
+    }
+    renderChrome(); schedulePanelSnapshot();
+  }
+  function handleDmdcImport(payload) {
+    setActiveModule("drug"); setDrugFunction("dmdc");
+    if (payload.error) {
+      if (els.dmdcMessage) els.dmdcMessage.textContent =
+        "Import lỗi: " + payload.error;
+      schedulePanelSnapshot(); return;
+    }
+    state.dmdcRows = Array.isArray(payload.rows) ? payload.rows : [];
+    state.dmdcSelected = new Set(state.dmdcRows.map((r) => r.key));
+    state.dmdcPreviewKey = ""; saveDmdcSession();
+    const counts = dmdcCounts(state.dmdcRows);
+    if (els.dmdcMessage) els.dmdcMessage.textContent =
+      "Đã import " + (payload.fileName || "file Excel") + ": " +
+      counts.total + " dòng, YHCT " + counts.yhct + ", Tân dược " +
+      counts.tanDuoc + ". Bấm vào tên thuốc để tự điền thử vào form HIS kiểm tra, thấy đúng mới bấm Thêm; hoặc check chọn rồi Thêm hàng loạt.";
+    renderDmdc();
+  }
+
+  const DMDC_SESSION_KEY = "hisL3.dmdcImport.v1";
+  function saveDmdcSession() {
+    try {
+      window.sessionStorage.setItem(DMDC_SESSION_KEY, JSON.stringify({
+        rows: state.dmdcRows, selected: [...state.dmdcSelected],
+        previewKey: state.dmdcPreviewKey }));
+    } catch (_) {}
+  }
+  function restoreDmdcSession() {
+    try {
+      const raw = window.sessionStorage.getItem(DMDC_SESSION_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data.rows) || !data.rows.length) return false;
+      state.dmdcRows = data.rows;
+      state.dmdcSelected = new Set(Array.isArray(data.selected)
+        ? data.selected : data.rows.map((r) => r.key));
+      state.dmdcPreviewKey = data.previewKey || "";
+      if (pageKind === "dmdc") {
+        setActiveModule("drug"); setDrugFunction("dmdc");
+      }
+      renderDmdc();
+      return true;
+    } catch (_) { return false; }
+  }
+  function setHisField(el, value) {
+    el.focus && el.focus();
+    el.value = value === null || value === undefined ? "" : String(value);
+    const EventCtor = (el.ownerDocument &&
+      el.ownerDocument.defaultView &&
+      el.ownerDocument.defaultView.Event) || Event;
+    for (const type of ["input", "change", "keyup"]) {
+      el.dispatchEvent(new EventCtor(type, { bubbles: true }));
+    }
+  }
+  // 0.78: gán giá trị lặng, không focus/keyup (tránh autocomplete HIS
+  // xóa ô); combobox vẫn phát change để HIS nhận phân loại.
+  function setHisFieldQuiet(el, value, fireChange) {
+    const proto = el.tagName === "SELECT"
+      ? window.HTMLSelectElement.prototype
+      : el.tagName === "TEXTAREA"
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value");
+    if (setter && setter.set) setter.set.call(el, String(value ?? ""));
+    else el.value = String(value ?? "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    if (fireChange) el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  // 0.69: chọn 1 thuốc -> điền thử đủ trường vào form HIS, KHÔNG lưu,
+  // KHÔNG bấm Thêm. Người dùng thấy đúng mới bấm Thêm trên form HIS
+  // hoặc nút "Thêm thuốc này" trên panel.
+  async function fillDmdcFormPreview(key) {
+    const row = state.dmdcRows.find((r) => r.key === key);
+    if (!row) return false;
+    state.dmdcPreviewKey = key; saveDmdcSession(); renderDmdc();
+    setDrugFunction("dmdc");
+    if (pageKind !== "dmdc") {
+      if (els.dmdcMessage) els.dmdcMessage.textContent =
+        "Đang chuyển sang màn DMDC SYT để điền thử " + row.tenThuoc + "…";
+      schedulePanelSnapshot();
+      window.location.href = window.location.origin +
+        "/web_his/dmdc_vattu_soyte";
+      return true;
+    }
+    // 0.77: click thuốc CHỈ điền thử tại chỗ. Tuyệt đối không kiểm
+    // tra/thêm nhà sản xuất ở bước này (trước đây mỗi lần click lại
+    // thêm hãng một lần gây trùng). Chỉ khi bấm Thêm trên form HIS,
+    // Thêm thuốc này hoặc Thêm hàng loạt mới ensureManufacturers.
+    // 0.78 (video thật 0.77): combobox đổi sang Thuốc YHCT nhưng mọi
+    // ô chữ trống — HIS xóa form khi đổi combobox Tân dược/YHCT, và
+    // setHisField focus+keyup từng ô kích hoạt autocomplete xóa giá
+    // trị. Nay: chọn combobox TRƯỚC, chờ HIS ổn định, điền lặng theo
+    // nhãn trường nhìn thấy (dự phòng id), đọc ngược kiểm chứng, ô
+    // nào bị xóa thì điền lại, báo số trường đọc ngược thật.
+    if (els.dmdcMessage) els.dmdcMessage.textContent =
+      "Đang điền thử " + row.maThuoc + " — " + row.tenThuoc +
+      " vào form HIS…";
+    schedulePanelSnapshot();
+    const loaiLabel = dmdcLoaiLabel(row);
+    let loaiOk = false;
+    document.querySelectorAll("select").forEach((sel) => {
+      if (loaiOk || (sel.closest && sel.closest("#ttt-panel"))) return;
+      const opts = [...sel.options];
+      if (!opts.some((o) => /YHCT|tân dược/i.test(o.textContent))) return;
+      const opt = opts.find((o) => o.textContent.trim() === loaiLabel);
+      if (opt) { setHisFieldQuiet(sel, opt.value, true); loaiOk = true; }
+    });
+    if (loaiOk) await sleep(450);
+    const values = dmdcFormValues(row);
+    const fillOnce = () => {
+      for (const [id, label, value] of values) {
+        const el = findHisFieldByLabel(label) ||
+          document.getElementById(id) ||
+          document.querySelector('[name="' + id + '"]');
+        if (el && !(el.closest && el.closest("#ttt-panel"))) {
+          setHisFieldQuiet(el, value, false);
+        }
+      }
+    };
+    fillOnce();
+    await sleep(450);
+    // Đọc ngược: ô bị HIS xóa/sửa thì điền lại một lượt lặng.
+    const readback = () => values.map(([id, label, value]) => {
+      const el = findHisFieldByLabel(label) ||
+        document.getElementById(id) ||
+        document.querySelector('[name="' + id + '"]');
+      const ok = !!el && normText(el.value) === normText(value);
+      return { label, ok };
+    });
+    if (readback().some((r) => !r.ok)) { fillOnce(); await sleep(350); }
+    const checked = readback();
+    const filled = checked.filter((r) => r.ok).length + (loaiOk ? 1 : 0);
+    const missing = checked.filter((r) => !r.ok).map((r) => r.label);
+    if (!loaiOk) missing.push("Tân dược/YHCT (" + loaiLabel + ")");
+    const first = findHisFieldByLabel("Tên thuốc/vật tư") ||
+      document.getElementById("tenthuoc_syt");
+    if (first) first.scrollIntoView({ block: "center" });
+    if (els.dmdcMessage) els.dmdcMessage.textContent =
+      (filled ? "Đã điền thử " : "Điền thử LỖI: chưa điền được trường nào cho ") +
+      row.maThuoc + " — " + row.tenThuoc + " (" +
+      (row.loai === "YHCT" ? "Thuốc YHCT" : "Tân dược") + ") vào form HIS: " +
+      filled + "/19 trường (đọc ngược kiểm chứng), CHƯA LƯU, chưa thêm nhà sản xuất." +
+      (missing.length ? " Chưa điền được: " + missing.join(", ") + "." : "") +
+      " Kiểm tra form, thấy đúng thì bấm Thêm trên form HIS hoặc nút " +
+      "Thêm thuốc này/Thêm hàng loạt trên panel; lúc đó addon mới " +
+      "kiểm tra hãng, chưa có mới thêm ngầm rồi thêm thuốc.";
+    dmdcLog("Điền thử (chưa lưu): [" + row.maThuoc + "] " + row.tenThuoc +
+      " — " + filled + "/19 trường");
+    renderChrome(); schedulePanelSnapshot();
+    return true;
+  }
+  async function dmdcFetchJson(path, init) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(path, Object.assign(
+        { credentials: "include", signal: ctrl.signal }, init || {}));
+      const text = await res.text();
+      if (!res.ok) throw new Error("HIS trả HTTP " + res.status);
+      return text;
+    } finally { clearTimeout(timer); }
+  }
+  async function dmdcExistingKeys() {
+    const keys = new Set();
+    for (const lathuoc of ["0", "1"]) {
+      const q = new URLSearchParams({ lathuoc, filterscount: "0",
+        groupscount: "0", pagenum: "0", pagesize: "10",
+        recordstartindex: "0", recordendindex: "16", featureClass: "P",
+        style: "full", maxRows: "100000", username: "", _: String(Date.now()) });
+      const text = await dmdcFetchJson(
+        "/web_his/danhsach_dmdc_vattu_soyte?" + q.toString());
+      let rows = [];
+      try { rows = JSON.parse(text); } catch (_) { rows = []; }
+      if (Array.isArray(rows)) rows.forEach((r) => keys.add(
+        dmdcExistingKey(r.MAHOATCHAT, r.SO_DANGKY, r.TENTHUOC)));
+    }
+    return keys;
+  }
+  async function dmdcLookup(path, term, nameField, codeField, preferCode) {
+    const q = new URLSearchParams({ page: "1", rows: "20",
+      searchTerm: String(term || "").slice(0, 30) });
+    const text = await dmdcFetchJson(path + "?" + q.toString());
+    let data = null;
+    try { data = JSON.parse(text); } catch (_) { data = null; }
+    const rows = data && Array.isArray(data.rows) ? data.rows : [];
+    const norm = (s) => normText(s);
+    const exact = rows.filter((r) => norm(r[nameField]) === norm(term));
+    const pool = exact.length ? exact : rows;
+    if (!pool.length) throw new Error("Không tìm thấy " + term + " trong DMDC SYT");
+    const chosen = pool.find((r) => String(r[codeField]) === String(preferCode)) ||
+      pool[0];
+    return chosen[codeField];
+  }
+
+  // ---------- Tự thêm nhà sản xuất chưa có (0.77) ----------
+  // CHỈ gọi khi người dùng bấm Thêm trên form HIS / Thêm thuốc này /
+  // Thêm hàng loạt. Click thuốc điền thử không được gọi vào đây.
+  // Kiểm tra hãng chạy ngầm bằng API tra hãng. Hãng chưa có (chưa
+  // có API thêm nhà SX trong HAR, không đoán payload): nạp form
+  // /web_his/duoc_nhasx trong iframe ẩn display:none ngay trong
+  // trang chức năng đang hoạt động, điền Tên nhà sản xuất + bấm
+  // Thêm + kiểm chứng tra lại được, xong gỡ iframe. Không mở
+  // tab/link nhìn thấy, không điều hướng tab người dùng.
+  // Không thêm ngầm được: trả danh sách hãng lỗi, caller báo tại
+  // panel, vẫn ở màn chức năng. Chưa có API thêm nhà SX trong HAR
+  // nên không đoán payload.
+  function manufacturerMessage(feature, text) {
+    const el = feature === "ngoaidm" ? els.ngoaidmMessage : els.dmdcMessage;
+    if (el) el.textContent = text;
+    schedulePanelSnapshot();
+  }
+  function manufacturerNormKey(name) {
+    return normText(name).replace(/[^a-z0-9]+/g, " ").trim()
+      .replace(/\s+/g, " ");
+  }
+  // Kiểm tra hãng ĐÃ CÓ chưa, chống trùng tuyệt đối: nhớ hãng đã
+  // xác nhận trong phiên, tra cả hai nguồn, nhiều từ khóa (tên đầy
+  // đủ + 30 ký tự đầu), rows=100, khớp đúng tên sau chuẩn hóa
+  // (bỏ dấu/hoa thường/dấu câu). Có rồi thì trả mã, không thêm nữa.
+  async function manufacturerExactCode(name) {
+    const key = manufacturerNormKey(name);
+    if (!key) return "";
+    if (state.manufacturerKnown.has(key)) {
+      return state.manufacturerKnown.get(key);
+    }
+    const terms = [...new Set([String(name || "").trim(),
+      String(name || "").trim().slice(0, 30)].filter(Boolean))];
+    const sources = [
+      ["/web_his/dmdc_vattu_soyte_hangsx", "TEN_HANG_SX", "MA_HANG_SX"],
+      ["/web_his/timkiemtennhasx", "TENNHASX", "MANHASX"],
+    ];
+    for (const [path, nameField, codeField] of sources) {
+      for (const term of terms) {
+        const q = new URLSearchParams({ page: "1", rows: "100",
+          searchTerm: term });
+        try {
+          const data = JSON.parse(await dmdcFetchJson(
+            path + "?" + q.toString()));
+          const rows = data && Array.isArray(data.rows) ? data.rows : [];
+          const hit = rows.find((r) =>
+            manufacturerNormKey(r[nameField]) === key);
+          if (hit) {
+            const code = String(hit[codeField]);
+            state.manufacturerKnown.set(key, code);
+            return code;
+          }
+        } catch (_) { /* thử từ khóa/nguồn tiếp */ }
+      }
+    }
+    return "";
+  }
+  // Trả [] nếu đủ hãng/đã thêm ngầm xong; trả [hãng lỗi...] nếu
+  // không thêm ngầm được. Không bao giờ điều hướng tab hiện tại.
+  // Chống trùng: gộp tên trùng sau chuẩn hóa, khóa một lượt chạy
+  // duy nhất (lượt sau chờ lượt trước rồi kiểm tra lại, hãng đã có
+  // thì không thêm nữa), mỗi hãng chỉ bấm Thêm tối đa một lần/lượt.
+  async function ensureManufacturers(names, feature) {
+    while (state.manufacturerEnsurePromise) {
+      try { await state.manufacturerEnsurePromise; } catch (_) {}
+    }
+    const run = ensureManufacturersOnce(names, feature);
+    state.manufacturerEnsurePromise = run;
+    try { return await run; } finally {
+      if (state.manufacturerEnsurePromise === run) {
+        state.manufacturerEnsurePromise = null;
+      }
+    }
+  }
+  async function ensureManufacturersOnce(names, feature) {
+    const byKey = new Map();
+    for (const raw of names || []) {
+      const name = String(raw || "").trim();
+      const key = manufacturerNormKey(name);
+      if (key && !byKey.has(key)) byKey.set(key, name);
+    }
+    const missing = [];
+    for (const name of byKey.values()) {
+      if (!(await manufacturerExactCode(name))) missing.push(name);
+    }
+    if (!missing.length) return [];
+    manufacturerMessage(feature,
+      "Nhà sản xuất chưa có trong danh sách: " + missing.join("; ") +
+      ". Addon đang thêm ngầm, không mở tab/trang khác, bạn ở " +
+      "nguyên màn này, " +
+      "không phải thao tác…");
+    try {
+      const failed = await addManufacturersHidden(missing);
+      // Kiểm chứng lại từ tab chính trước khi kết luận; hãng tra lại
+      // được thì ghi nhớ, lần bấm Thêm sau không thêm trùng nữa.
+      const still = [];
+      for (const name of missing) {
+        if (!(await manufacturerExactCode(name))) still.push(name);
+      }
+      if (!still.length) {
+        manufacturerMessage(feature,
+          "Đã thêm ngầm nhà sản xuất: " + missing.join("; ") +
+          ". Đang tiếp tục tại màn này…");
+        return [];
+      }
+      const note = failed.length ? failed
+        : still.map((n) => n + " (chưa tra lại được)");
+      manufacturerMessage(feature,
+        "Chưa thêm ngầm được nhà sản xuất: " + note.join("; ") +
+        ". Vẫn ở màn chức năng này, kiểm tra hãng trước khi Thêm.");
+      return note;
+    } catch (e) {
+      const note = missing.map((n) => n + " (" +
+        (e && e.message ? e.message : String(e)) + ")");
+      manufacturerMessage(feature,
+        "Chưa thêm ngầm được nhà sản xuất: " + note.join("; ") +
+        ". Vẫn ở màn chức năng này, kiểm tra hãng trước khi Thêm.");
+      return note;
+    }
+  }
+  // 0.77: nút Thêm TRÊN FORM HIS (DMDC SYT/ngoài DM) cho thuốc vừa
+  // click điền thử: chặn cú bấm đầu, kiểm tra hãng (có rồi không
+  // thêm nữa), chưa có mới thêm ngầm (form ẩn), xong mới bấm Thêm
+  // thật một lần. Không có thuốc điền thử thì không can thiệp.
+  function installHisNativeAddManufacturerGuard() {
+    if (isHiddenManufacturerFrame) return;
+    if (pageKind !== "dmdc" && pageKind !== "ngoaidm") return;
+    document.addEventListener("click", (e) => {
+      if (state.hisNativeAddBypass) {
+        state.hisNativeAddBypass = false;
+        return;
+      }
+      const btn = e.target && e.target.closest
+        ? e.target.closest(
+            "button, input[type='button'], input[type='submit'], a")
+        : null;
+      if (!btn || (btn.closest && btn.closest("#ttt-panel"))) return;
+      if (normText(btn.innerText || btn.value || "") !== "them") return;
+      const feature = pageKind === "dmdc" ? "dmdc" : "ngoaidm";
+      const row = feature === "dmdc"
+        ? state.dmdcRows.find((r) => r.key === state.dmdcPreviewKey)
+        : state.ngoaidmRows.find((r) => r.key === state.ngoaidmPreviewKey);
+      if (!row) return;
+      const manufacturer = feature === "dmdc" ? row.nhaSx : row.nhaSanXuat;
+      e.preventDefault(); e.stopPropagation();
+      if (state.hisNativeAddBusy) return;
+      state.hisNativeAddBusy = true;
+      (async () => {
+        try {
+          const failed = manufacturer
+            ? await ensureManufacturers([manufacturer], feature) : [];
+          if (failed.length) return;
+          if (feature === "ngoaidm" && manufacturer) {
+            // Hãng vừa thêm xong: chọn lại trong autocomplete trước
+            // khi bấm Thêm thật.
+            try {
+              await fillNgoaidmField("nhaSanXuat", "Nhà sản xuất",
+                manufacturer);
+            } catch (_) { /* form HIS tự báo nếu chưa chọn được */ }
+          }
+          state.hisNativeAddBypass = true;
+          btn.click();
+        } finally {
+          state.hisNativeAddBusy = false;
+        }
+      })().catch(() => { state.hisNativeAddBusy = false; });
+    }, true);
+  }
+  function findHisButtonByText(text, doc) {
+    const want = normText(text);
+    const all = [...(doc || document).querySelectorAll(
+      "button, input[type='button'], input[type='submit'], a")]
+      .filter((el) =>
+        normText(el.innerText || el.value || "") === want);
+    // Form ẩn không có layout hiển thị: ưu tiên nút nhìn thấy,
+    // không có thì vẫn lấy nút đúng chữ trong form.
+    return all.find((el) => el.offsetParent !== null) || all[0] || null;
+  }
+  function dismissHisDialog(doc) {
+    for (const dlg of (doc || document).querySelectorAll(
+        "[role='alertdialog'], [role='dialog'], .modal, .ui-dialog, " +
+        ".swal2-popup")) {
+      if (dlg.offsetParent === null && !doc &&
+          !isHiddenManufacturerFrame) {
+        continue;
+      }
+      const btn = [...dlg.querySelectorAll("button, input[type='button']")]
+        .find((b) => ["dong y", "ok", "dong"].includes(
+          normText(b.innerText || b.value || "")));
+      if (btn) { btn.click(); return true; }
+    }
+    return false;
+  }
+  // Thêm hãng bằng form ngầm ẩn: iframe display:none trong chính
+  // trang chức năng đang hoạt động. Không mở tab/link nhìn thấy,
+  // không điều hướng tab người dùng, xong gỡ iframe. Mỗi hãng kiểm
+  // tra đã có chưa trước khi điền và ngay trước khi bấm Thêm;
+  // đã có thì tuyệt đối không thêm nữa.
+  async function addManufacturersHidden(names) {
+    const failed = [];
+    const queue = [];
+    const seen = new Set();
+    for (const raw of names || []) {
+      const name = String(raw || "").trim();
+      const key = manufacturerNormKey(name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (await manufacturerExactCode(name)) continue;
+      queue.push(name);
+    }
+    if (!queue.length) return failed;
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("tabindex", "-1");
+    frame.style.display = "none";
+    frame.src = window.location.origin +
+      "/web_his/duoc_nhasx#hisL3HiddenManufacturer=1";
+    document.body.appendChild(frame);
+    try {
+      const frameDoc = async () => {
+        for (let i = 0; i < 40; i++) {
+          try {
+            const doc = frame.contentDocument;
+            if (doc && (doc.getElementById("TenNhaSX") ||
+                doc.querySelector('[name="TenNhaSX"]'))) return doc;
+          } catch (_) { /* frame chưa nạp/chưa cùng origin */ }
+          await sleep(500);
+        }
+        return null;
+      };
+      const doc = await frameDoc();
+      if (!doc) {
+        return queue.map((n) => n +
+          " (không nạp được form nhà SX ngầm)");
+      }
+      for (const name of queue) {
+        if (await manufacturerExactCode(name)) continue;
+        const field = doc.getElementById("TenNhaSX") ||
+          doc.querySelector('[name="TenNhaSX"]');
+        if (!field) {
+          failed.push(name + " (không thấy form nhà SX ngầm)");
+          continue;
+        }
+        setHisField(field, name);
+        await sleep(300);
+        // Kiểm tra lại ngay trước khi bấm Thêm: lượt khác vừa thêm
+        // xong thì dừng, không tạo bản trùng.
+        if (await manufacturerExactCode(name)) continue;
+        const addBtn = findHisButtonByText("Thêm", doc);
+        if (!addBtn) {
+          failed.push(name + " (không thấy nút Thêm form ngầm)");
+          continue;
+        }
+        addBtn.click();
+        let ok = false;
+        for (let i = 0; i < 30 && !ok; i++) {
+          await sleep(500);
+          dismissHisDialog(doc);
+          ok = !!(await manufacturerExactCode(name));
+        }
+        if (!ok) failed.push(name + " (thêm ngầm chưa tra lại được)");
+      }
+      return failed;
+    } finally {
+      frame.remove();
+    }
+  }
+
+  async function runDmdcBulk(chosenOverride, skipConfirm, manufacturersChecked) {
+    const chosen = chosenOverride && chosenOverride.length ? chosenOverride
+      : state.dmdcRows.filter((r) => state.dmdcSelected.has(r.key));
+    if (!chosen.length || state.dmdcRunning) return;
+    const counts = dmdcCounts(chosen);
+    if (!skipConfirm && !window.confirm("Thêm " + chosen.length +
+        " thuốc vào DMDC SYT (YHCT " + counts.yhct + ", Tân dược " +
+        counts.tanDuoc + ")? Thuốc đã có sẽ bỏ qua.")) return;
+    if (!manufacturersChecked) {
+      // Hãng thêm ngầm không được: dòng liên quan báo Lỗi trong tiến
+      // trình/file lỗi, dòng khác vẫn chạy, ở nguyên màn DMDC SYT.
+      await ensureManufacturers(chosen.map((r) => r.nhaSx), "dmdc");
+    }
+    state.dmdcRunning = true; state.dmdcPaused = false;
+    state.dmdcStopped = false; state.dmdcFailed = 0;
+    startRun("dmdc", chosen.length);
+    if (els.dmdcLog) els.dmdcLog.innerHTML = "";
+    setDrugFunction("dmdc"); renderDmdc();
+    let ok = 0, already = 0, failed = 0;
+    const progress = (cur) => {
+      updateRun("dmdc", { success: ok, already, failed,
+        current: cur < chosen.length
+          ? chosen[cur].maThuoc + " — " + chosen[cur].tenThuoc : "" });
+      const text = (state.dmdcPaused ? "Tạm dừng — " : "") +
+        runProgressText(state.runs.dmdc);
+      if (els.dmdcProgress) els.dmdcProgress.textContent = text;
+      state.dmdcTaskText = text; renderChrome(); schedulePanelSnapshot();
+    };
+    try {
+      progress(0);
+      const existing = await dmdcExistingKeys();
+      const hangCache = new Map(), nuocCache = new Map();
+      for (let i = 0; i < chosen.length; i++) {
+        while (state.dmdcPaused && !state.dmdcStopped) await sleep(300);
+        if (state.dmdcStopped) break;
+        const r = chosen[i];
+        try {
+          if (!r.maThuoc || !r.tenThuoc) throw new Error("Thiếu mã/tên thuốc");
+          const key = dmdcExistingKey(r.maThuoc, r.soDangKy, r.tenThuoc);
+          if (existing.has(key)) {
+            already++; dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Đã có, bỏ qua");
+          } else {
+            if (!hangCache.has(r.nhaSx)) {
+              try {
+                hangCache.set(r.nhaSx,
+                  await dmdcLookup("/web_his/dmdc_vattu_soyte_hangsx", r.nhaSx,
+                    "TEN_HANG_SX", "MA_HANG_SX", "1"));
+              } catch (_) {
+                throw new Error("Hãng sản xuất chưa có trong danh sách: " +
+                  r.nhaSx + " — addon đã tự thử thêm mới nhưng chưa " +
+                  "tra lại được hãng này");
+              }
+            }
+            if (!nuocCache.has(r.nuocSx)) nuocCache.set(r.nuocSx,
+              await dmdcLookup("/web_his/dmdc_vattu_soyte_nuocsx", r.nuocSx,
+                "TEN_QUOC_GIA", "MA_QUOC_GIA", "133"));
+            const body = "url=" + dmdcEncodePayload(dmdcPayloadParts(r,
+              hangCache.get(r.nhaSx), nuocCache.get(r.nuocSx)));
+            await dmdcFetchJson("/web_his/themvattu_soyte", { method: "POST",
+              headers: { "Content-Type":
+                "application/x-www-form-urlencoded; charset=UTF-8" }, body });
+            const after = await dmdcExistingKeys();
+            if (!after.has(key)) {
+              throw new Error("Đã gọi thêm nhưng tải lại chưa thấy thuốc");
+            }
+            after.forEach((k) => existing.add(k));
+            ok++; dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Thành công (" +
+              (r.loai === "YHCT" ? "YHCT" : "Tân dược") + ")");
+          }
+        } catch (e) {
+          failed++; state.dmdcFailed = failed;
+          const reason = e && e.message ? e.message : String(e);
+          recordRunError("dmdc", { item: "Dòng " + (i + 1),
+            code: r.maThuoc, name: r.tenThuoc, reason,
+            detail: "Số đăng ký " + (r.soDangKy || "") + " · " +
+              (r.loai === "YHCT" ? "YHCT" : "Tân dược") + " · Hãng " +
+              (r.nhaSx || "") });
+          dmdcLog("[" + (r.maThuoc || "?") + "] " + r.tenThuoc +
+            " — Lỗi: " + reason);
+        }
+        progress(i + 1);
+      }
+    } catch (e) {
+      const reason = e && e.message ? e.message : String(e);
+      recordRunError("dmdc", { item: "Toàn đợt", code: "",
+        name: "Tải danh sách DMDC SYT", reason });
+      dmdcLog("Lỗi tải danh sách DMDC SYT: " + reason);
+    } finally {
+      if (state.dmdcStopped) {
+        chosen.slice(ok + already + failed).forEach((r, j) =>
+          recordRunError("dmdc", {
+            item: "Dòng " + (ok + already + failed + j + 1),
+            code: r.maThuoc, name: r.tenThuoc,
+            reason: "Chưa chạy do dừng đợt",
+            detail: "Số đăng ký " + (r.soDangKy || "") }));
+      }
+      finishRun("dmdc", { success: ok, already, failed,
+        stopped: state.dmdcStopped, current: "" });
+      state.dmdcRunning = false;
+      const text = runProgressText(state.runs.dmdc);
+      if (els.dmdcProgress) els.dmdcProgress.textContent = text;
+      state.dmdcTaskText = text;
+      pushTaskHistory("DMDC SYT: " + text);
+      setDrugFunction("dmdc"); renderDmdc();
+    }
+  }
+  // ---------- Dược: Thêm Dược vật tư ngoài DM BHYT (0.72) ----------
+  // HAR 18:24 bắt API Thêm themvattungoaidm: hàng loạt gọi API trực
+  // tiếp (response 1 = đã có, 0 = thêm mới), kiểm chứng danh sách
+  // tải lại. Điền thử vẫn điền form HIS, chưa lưu.
+  function ngoaidmLog(line) {
+    if (els.ngoaidmLog) {
+      const div = document.createElement("div"); div.textContent = line;
+      els.ngoaidmLog.appendChild(div);
+    }
+    schedulePanelSnapshot();
+  }
+  function renderNgoaidm() {
+    if (!els.ngoaidmList) return;
+    const counts = ngoaidmCounts(state.ngoaidmRows);
+    if (els.ngoaidmSummary) els.ngoaidmSummary.textContent =
+      state.ngoaidmRows.length
+        ? "Tổng " + counts.total + " · Hợp lệ " + counts.valid +
+          (counts.invalid ? " · Lỗi thiếu cột bắt buộc " + counts.invalid : "")
+        : "";
+    els.ngoaidmList.innerHTML = state.ngoaidmRows.map((r) => {
+      const bad = r.errors && r.errors.length;
+      return '<div class="ttt-dmdc-row' +
+        (state.ngoaidmPreviewKey === r.key ? " ttt-dmdc-previewing" : "") +
+        '" role="listitem">' +
+        '<input type="checkbox" data-ngoaidm-select="' + esc(r.key) + '"' +
+        (state.ngoaidmSelected.has(r.key) ? " checked" : "") +
+        (bad ? " disabled" : "") +
+        ' aria-label="Chọn ' + esc(r.tenVatTu) + '">' +
+        '<span class="ttt-dmdc-main ttt-preview-name" role="button" tabindex="0" ' +
+        'data-ngoaidm-preview="' + esc(r.key) + '" title="Bấm để điền thử vào form HIS" ' +
+        'aria-label="Điền thử ' + esc(r.tenVatTu) + ' vào form HIS">' +
+        "<strong>Dòng " + r.line + " — " +
+        esc(r.tenVatTu || "(thiếu tên)") + "</strong><small>" +
+        esc([r.donViTinh, r.cachSuDung, r.donGiaBv, r.nhaSanXuat,
+          r.nuocSanXuat].filter(Boolean).join(" · ")) +
+        (bad ? " · Lỗi: " + esc(r.errors.join("; ")) : "") +
+        "</small></span></div>";
+    }).join("");
+    if (els.ngoaidmSelectedInfo) {
+      els.ngoaidmSelectedInfo.textContent = "Đã chọn " +
+        state.ngoaidmSelected.size + "/" + counts.valid + " dòng hợp lệ";
+    }
+    if (els.ngoaidmCheckAll) {
+      els.ngoaidmCheckAll.checked = counts.valid > 0 &&
+        state.ngoaidmSelected.size === counts.valid;
+      els.ngoaidmCheckAll.indeterminate = state.ngoaidmSelected.size > 0 &&
+        state.ngoaidmSelected.size < counts.valid;
+    }
+    if (els.ngoaidmStart) {
+      els.ngoaidmStart.disabled = !state.ngoaidmSelected.size ||
+        state.ngoaidmRunning;
+    }
+    renderChrome(); schedulePanelSnapshot();
+  }
+  function handleNgoaidmImport(payload) {
+    setActiveModule("drug"); setDrugFunction("ngoaidm");
+    if (payload.error) {
+      if (els.ngoaidmMessage) els.ngoaidmMessage.textContent =
+        "Import lỗi: " + payload.error;
+      schedulePanelSnapshot(); return;
+    }
+    state.ngoaidmRows = Array.isArray(payload.rows) ? payload.rows : [];
+    state.ngoaidmSelected = new Set(state.ngoaidmRows
+      .filter((r) => !r.errors || !r.errors.length).map((r) => r.key));
+    state.ngoaidmPreviewKey = ""; saveNgoaidmSession();
+    const counts = ngoaidmCounts(state.ngoaidmRows);
+    // Dòng lỗi thiếu cột bắt buộc vào file lỗi ngay sau import.
+    state.runs.ngoaidm = createRunProgress("ngoaidm", counts.total);
+    state.ngoaidmFailed = counts.invalid;
+    for (const r of state.ngoaidmRows) {
+      if (r.errors && r.errors.length) {
+        recordRunError("ngoaidm", { item: "Dòng " + r.line, code: "",
+          name: r.tenVatTu, reason: r.errors.join("; "),
+          detail: "Kiểm tra file import theo file mẫu" });
+      }
+    }
+    if (els.ngoaidmMessage) els.ngoaidmMessage.textContent =
+      "Đã import " + (payload.fileName || "file mẫu đã điền") + ": " +
+      counts.total + " dòng, hợp lệ " + counts.valid +
+      (counts.invalid ? ", lỗi " + counts.invalid +
+        " dòng thiếu cột bắt buộc (xem Xuất file lỗi)" : "") +
+      ". Bấm vào tên dòng để tự điền thử kiểm tra form, thấy đúng mới Thêm hàng loạt đã chọn.";
+    renderNgoaidm(); renderRunProgress();
+  }
+  const NGOAIDM_SESSION_KEY = "hisL3.ngoaidmImport.v1";
+  function saveNgoaidmSession() {
+    try {
+      window.sessionStorage.setItem(NGOAIDM_SESSION_KEY, JSON.stringify({
+        rows: state.ngoaidmRows, selected: [...state.ngoaidmSelected],
+        previewKey: state.ngoaidmPreviewKey }));
+    } catch (_) {}
+  }
+  function restoreNgoaidmSession() {
+    try {
+      const raw = window.sessionStorage.getItem(NGOAIDM_SESSION_KEY);
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data.rows) || !data.rows.length) return false;
+      state.ngoaidmRows = data.rows;
+      state.ngoaidmSelected = new Set(Array.isArray(data.selected)
+        ? data.selected : []);
+      state.ngoaidmPreviewKey = data.previewKey || "";
+      if (pageKind === "ngoaidm") {
+        setActiveModule("drug"); setDrugFunction("ngoaidm");
+      }
+      renderNgoaidm();
+      return true;
+    } catch (_) { return false; }
+  }
+  function downloadTextFile(filename, text) {
+    try {
+      const done = chrome.runtime.sendMessage(
+        { type: DOWNLOAD_TYPE, filename, text });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* dự phòng bên dưới */ }
+    try {
+      const url = URL.createObjectURL(new Blob([text],
+        { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (_) { /* sidepanel đã nhận */ }
+  }
+  function downloadBinaryFile(filename, bytes, mime) {
+    try {
+      const done = chrome.runtime.sendMessage({ type: DOWNLOAD_TYPE,
+        filename, mime, base64: ngoaidmBytesToBase64(bytes) });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* dự phòng bên dưới */ }
+    try {
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (_) { /* sidepanel đã nhận */ }
+  }
+  // Tìm ô nhập theo nhãn trường trên form HIS (không đoán id).
+  function findHisFieldByLabel(label, doc) {
+    const want = normText(label);
+    const labels = [...(doc || document).querySelectorAll(
+      "label, td, th, span, div")].filter((el) => {
+      const t = normText(el.textContent || "").replace(/\s*\*\s*$/, "");
+      return t === want && el.children.length <= 2;
+    });
+    for (const lab of labels) {
+      if (lab.htmlFor) {
+        const byFor = (doc || document).getElementById(lab.htmlFor);
+        if (byFor) return byFor;
+      }
+      let node = lab;
+      for (let depth = 0; depth < 4 && node; depth++) {
+        node = node.parentElement;
+        if (!node) break;
+        const field = node.querySelector(
+          "input:not([type=hidden]):not([type=checkbox]), select, textarea");
+        if (field) return field;
+      }
+    }
+    return null;
+  }
+  async function fillNgoaidmField(key, label, value) {
+    const el = findHisFieldByLabel(label);
+    if (!el) throw new Error("Không thấy trường " + label + " trên form");
+    if (el.tagName === "SELECT") {
+      const opt = [...el.options].find((o) =>
+        normText(o.textContent) === normText(value) ||
+        String(o.value) === String(value));
+      if (!opt) throw new Error("Trường " + label +
+        " không có lựa chọn: " + value);
+      setHisField(el, opt.value);
+      await sleep(350); // Nhóm phụ thuộc Loại cần nạp lại
+      return;
+    }
+    setHisField(el, value);
+    if (key === "nhaSanXuat" || key === "nuocSanXuat") {
+      // Autocomplete: chờ gợi ý, chọn đúng tên; không có thì báo lỗi,
+      // không thêm khi hãng/nước chưa có trong danh sách.
+      for (let i = 0; i < 16; i++) {
+        await sleep(250);
+        const items = [...document.querySelectorAll(
+          ".cg-autocomplete-item, .ui-menu-item, .autocomplete-suggestion, " +
+          "[role=option], .tt-suggestion")].filter((n) =>
+          n.offsetParent !== null && normText(n.textContent));
+        const exact = items.find((n) =>
+          normText(n.textContent) === normText(value));
+        if (exact) { exact.click(); await sleep(200); return; }
+        if (items.length && i > 8) break;
+      }
+      throw new Error(label + " chưa có trong danh sách gợi ý: " + value);
+    }
+  }
+  async function fillNgoaidmForm(row) {
+    let filled = 0; const missing = [];
+    for (const [key, label, value] of ngoaidmFormValues(row)) {
+      try { await fillNgoaidmField(key, label, value); filled++; }
+      catch (e) { missing.push(e.message || String(e)); }
+    }
+    // 0.78: đọc ngược như DMDC — ô chữ bị HIS xóa thì điền lại lặng.
+    await sleep(350);
+    for (const [key, label, value] of ngoaidmFormValues(row)) {
+      if (!String(value || "").trim()) continue;
+      const el = findHisFieldByLabel(label);
+      if (el && el.tagName !== "SELECT" &&
+          normText(el.value) !== normText(value)) {
+        setHisFieldQuiet(el, value, false);
+      }
+    }
+    // Checkbox Tạm ngưng / Ngoài danh mục (khóa đã tích sẵn).
+    for (const [label, val, fallback] of [
+      ["Tạm ngưng", row.tamNgung, false],
+      ["Ngoài danh mục", row.ngoaiDanhMuc, true]]) {
+      const want = normText(label);
+      const box = [...document.querySelectorAll("input[type=checkbox]")]
+        .find((b) => {
+          const wrap = b.closest("label, td, div");
+          return wrap && normText(wrap.textContent).includes(want);
+        });
+      if (box && !box.disabled) {
+        const checked = ngoaidmYesNo(val, fallback);
+        if (box.checked !== checked) box.click();
+        filled++;
+      }
+    }
+    return { filled, missing };
+  }
+  async function fillNgoaidmFormPreview(key) {
+    const row = state.ngoaidmRows.find((r) => r.key === key);
+    if (!row) return false;
+    state.ngoaidmPreviewKey = key; saveNgoaidmSession(); renderNgoaidm();
+    setDrugFunction("ngoaidm");
+    if (pageKind !== "ngoaidm") {
+      if (els.ngoaidmMessage) els.ngoaidmMessage.textContent =
+        "Đang chuyển sang màn Dược vật tư ngoài DM BHYT để điền thử " +
+        row.tenVatTu + "…";
+      schedulePanelSnapshot();
+      window.location.href = window.location.origin +
+        "/web_his/duocvattungoaidm";
+      return true;
+    }
+    // 0.77: click dòng CHỈ điền thử, không ensureManufacturers,
+    // không thêm nhà SX ngầm. Thêm hãng chỉ khi bấm Thêm/Thêm
+    // hàng loạt (xem guard nút Thêm HIS + runNgoaidmBulk).
+    const { filled, missing } = await fillNgoaidmForm(row);
+    if (els.ngoaidmMessage) els.ngoaidmMessage.textContent =
+      "Đã điền thử dòng " + row.line + " — " + row.tenVatTu +
+      " vào form HIS: " + filled + " trường, CHƯA LƯU, chưa thêm " +
+      "nhà sản xuất." +
+      (missing.length ? " Chưa điền được: " + missing.join("; ") + "." : "") +
+      " Kiểm tra form, thấy đúng thì bấm Thêm trên form HIS hoặc Thêm " +
+      "hàng loạt đã chọn trên panel; lúc đó addon mới kiểm tra hãng, " +
+      "chưa có mới thêm ngầm rồi thêm thuốc.";
+    ngoaidmLog("Điền thử (chưa lưu): dòng " + row.line + " " +
+      row.tenVatTu + " — " + filled + " trường");
+    renderChrome(); schedulePanelSnapshot();
+    return true;
+  }
+  async function ngoaidmExistingKeys() {
+    const q = new URLSearchParams({ MaNhomVatTu: "-1",
+      MaLoaiVatTu: "-1", _search: "false", nd: String(Date.now()),
+      rows: "1000000", page: "1", sord: "asc" });
+    const text = await dmdcFetchJson(
+      "/web_his/dsvattu_theonhomngoaidm?" + q.toString());
+    let rows = [];
+    try { rows = JSON.parse(text); } catch (_) { rows = []; }
+    const keys = new Set();
+    state.ngoaidmCountryCodes = state.ngoaidmCountryCodes || {};
+    if (Array.isArray(rows)) rows.filter((r) => r && typeof r === "object")
+      .forEach((r) => {
+        keys.add(ngoaidmExistingKey(r.TENVATTU, r.SOGPDK, r.HOATCHAT,
+          r.HAMLUONG));
+        if (r.TENNUOCSX && r.MANUOCSX !== null && r.MANUOCSX !== undefined) {
+          state.ngoaidmCountryCodes[normText(r.TENNUOCSX)] =
+            String(r.MANUOCSX);
+        }
+      });
+    return keys;
+  }
+
+  function ngoaidmSelectCode(label, value) {
+    const el = findHisFieldByLabel(label);
+    if (el && el.tagName === "SELECT") {
+      const opt = [...el.options].find((o) =>
+        normText(o.textContent) === normText(value));
+      if (opt && String(opt.value).trim() &&
+          !/^--/.test(normText(opt.textContent))) return String(opt.value);
+    }
+    return "";
+  }
+  async function ngoaidmDvtt() {
+    if (state.ngoaidmDvtt) return state.ngoaidmDvtt;
+    for (const path of ["/web_his/ds_quyenbienlai_giaynghiom_all",
+      "/web_his/danhSachThuocTuongTac"]) {
+      try {
+        const rows = JSON.parse(await dmdcFetchJson(path));
+        const found = (Array.isArray(rows) ? rows : [])
+          .find((r) => r && r.DVTT);
+        if (found) { state.ngoaidmDvtt = String(found.DVTT); return state.ngoaidmDvtt; }
+      } catch (_) { /* thử nguồn tiếp */ }
+    }
+    throw new Error("Chưa đọc được mã đơn vị (DVTT) của phiên HIS");
+  }
+  async function ngoaidmAddViaApi(row) {
+    const loaiLabel = String(row.loaiVatTu || "").trim() || "Thuốc Thường";
+    const loaiCode = ngoaidmSelectCode("Loại vật tư", loaiLabel) ||
+      ({ "Thuốc Thường": "TH", "Thuốc gây nghiện": "TH_NGHIEN",
+        "Thuốc hướng tâm thần (Tiền chất)": "TH_HTT",
+        "Vật tư hóa chất xét nghiệm": "VT_HCXN",
+        "Y dụng cụ": "YDC" }[loaiLabel] || "");
+    if (!loaiCode) throw new Error("Chưa tra được mã Loại vật tư: " + loaiLabel);
+    const nhomText = await dmdcFetchJson(
+      "/web_his/dsnhomvattu?MaLoaiVatTu=" + encodeURIComponent(loaiCode),
+      { method: "POST" });
+    let nhomRows = [];
+    try { nhomRows = JSON.parse(nhomText); } catch (_) { nhomRows = []; }
+    nhomRows = (Array.isArray(nhomRows) ? nhomRows : [])
+      .filter((r) => r && typeof r === "object");
+    const nhomLabel = String(row.nhomVatTu || "").trim();
+    const nhom = nhomLabel
+      ? nhomRows.find((r) => normText(r.TENNHOMVATTU) === normText(nhomLabel))
+      : (nhomRows.find((r) => normText(r.TENNHOMVATTU) === "thuoc thuong") ||
+         nhomRows.find((r) => !Number(r.TAMNGUNG)) || nhomRows[0]);
+    if (!nhom) throw new Error("Không thấy Nhóm vật tư: " +
+      (nhomLabel || "(trống)") + " thuộc Loại " + loaiLabel);
+    const q = new URLSearchParams({ sidx: "", page: "1", sord: "",
+      rows: "20", searchTerm: String(row.nhaSanXuat || "").slice(0, 60) });
+    const hangData = JSON.parse(await dmdcFetchJson(
+      "/web_his/timkiemtennhasx?" + q.toString()));
+    const hangRows = hangData && Array.isArray(hangData.rows)
+      ? hangData.rows : [];
+    const hang = hangRows.find((r) =>
+      normText(r.TENNHASX) === normText(row.nhaSanXuat));
+    if (!hang) throw new Error("Nhà sản xuất chưa có trong danh sách HIS: " +
+      row.nhaSanXuat + " — addon đã tự thử thêm mới nhưng chưa tra lại được");
+    const countryCodes = state.ngoaidmCountryCodes || {};
+    const nuocCode = countryCodes[normText(row.nuocSanXuat)] ||
+      (normText(row.nuocSanXuat) === "viet nam" ? "39" : "");
+    if (!nuocCode) throw new Error("Chưa tra được mã Nước sản xuất: " +
+      row.nuocSanXuat + " — bấm tên dòng điền thử trên form để kiểm tra, hoặc bổ sung HAR autocomplete nước");
+    const laLabel = String(row.laThuoc || "").trim() || "Thuốc tân dược";
+    const laCode = ngoaidmSelectCode("Là thuốc", laLabel) ||
+      ({ "Thuốc tân dược": "1", "Vật tư y tế": "3" }[laLabel] || "");
+    if (!laCode) throw new Error("Chưa tra được mã Là thuốc: " + laLabel);
+    const payload = ngoaidmAddPayload(row, { nhom: nhom.MANHOMVATTU,
+      dvtt: await ngoaidmDvtt(), nhaSx: hang.MANHASX, nuocSx: nuocCode,
+      laThuoc: laCode });
+    const addQ = new URLSearchParams({ url: payload.url,
+      sothau: payload.sothau });
+    const resp = await dmdcFetchJson(
+      "/web_his/themvattungoaidm?" + addQ.toString());
+    return ngoaidmAddResult(resp);
+  }
+  async function runNgoaidmBulk(chosenOverride, skipConfirm, manufacturersChecked) {
+    const chosen = chosenOverride && chosenOverride.length ? chosenOverride
+      : state.ngoaidmRows.filter((r) => state.ngoaidmSelected.has(r.key));
+    if (!chosen.length || state.ngoaidmRunning) return;
+    // 0.77: Thêm hàng loạt chạy ngầm bằng API, không điều hướng tab
+    // người dùng sang trang khác. Chỉ trang chức năng đang hoạt
+    // động mới được mở (khi bấm chức năng/click điền thử).
+    if (!skipConfirm && !window.confirm("Thêm " + chosen.length +
+        " dược vật tư ngoài DM BHYT? Dòng đã có sẽ bỏ qua, " +
+        "addon gọi API Thêm trực tiếp từng dòng.")) return;
+    if (!manufacturersChecked) {
+      await ensureManufacturers(
+        chosen.map((r) => r.nhaSanXuat), "ngoaidm");
+    }
+    state.ngoaidmRunning = true; state.ngoaidmPaused = false;
+    state.ngoaidmStopped = false; state.ngoaidmFailed = 0;
+    startRun("ngoaidm", chosen.length);
+    if (els.ngoaidmLog) els.ngoaidmLog.innerHTML = "";
+    setDrugFunction("ngoaidm"); renderNgoaidm();
+    let ok = 0, already = 0, failed = 0;
+    const progress = (cur) => {
+      updateRun("ngoaidm", { success: ok, already, failed,
+        current: cur < chosen.length
+          ? "Dòng " + chosen[cur].line + " — " + chosen[cur].tenVatTu : "" });
+      const text = (state.ngoaidmPaused ? "Tạm dừng — " : "") +
+        runProgressText(state.runs.ngoaidm);
+      if (els.ngoaidmProgress) els.ngoaidmProgress.textContent = text;
+      state.ngoaidmTaskText = text; renderChrome();
+      schedulePanelSnapshot();
+    };
+    try {
+      progress(0);
+      const existing = await ngoaidmExistingKeys();
+      for (let i = 0; i < chosen.length; i++) {
+        while (state.ngoaidmPaused && !state.ngoaidmStopped) {
+          await sleep(300);
+        }
+        if (state.ngoaidmStopped) break;
+        const r = chosen[i];
+        try {
+          if (r.errors && r.errors.length) {
+            throw new Error(r.errors.join("; "));
+          }
+          const key = ngoaidmExistingKey(r.tenVatTu, r.soGiayPhep,
+            r.hoatChat, r.hamLuong);
+          if (existing.has(key)) {
+            already++;
+            ngoaidmLog("Dòng " + r.line + " " + r.tenVatTu +
+              " — Đã có, bỏ qua");
+          } else {
+            const result = await ngoaidmAddViaApi(r);
+            if (result === "exists") {
+              already++; existing.add(key);
+              ngoaidmLog("Dòng " + r.line + " " + r.tenVatTu +
+                " — Đã có (API trả 1), bỏ qua");
+              progress(i + 1); continue;
+            }
+            if (result !== "added") {
+              throw new Error("API Thêm trả kết quả chưa rõ, " +
+                "kiểm tra lại trên HIS trước khi chạy lại dòng này");
+            }
+            existing.add(key);
+            // Kiểm chứng danh sách tải lại (API chỉ trả 50 dòng đầu
+            // nên không thấy trong danh sách vẫn tính theo API trả 0).
+            try { await ngoaidmExistingKeys(); } catch (_) {}
+            ok++;
+            ngoaidmLog("Dòng " + r.line + " " + r.tenVatTu +
+              " — Thành công");
+          }
+        } catch (e) {
+          failed++; state.ngoaidmFailed = failed;
+          const reason = e && e.message ? e.message : String(e);
+          recordRunError("ngoaidm", { item: "Dòng " + r.line, code: "",
+            name: r.tenVatTu, reason,
+            detail: "Số giấy phép " + (r.soGiayPhep || "") + " · Hãng " +
+              (r.nhaSanXuat || "") + " · Nước " + (r.nuocSanXuat || "") });
+          ngoaidmLog("Dòng " + r.line + " " + r.tenVatTu +
+            " — Lỗi: " + reason);
+        }
+        progress(i + 1);
+      }
+    } catch (e) {
+      const reason = e && e.message ? e.message : String(e);
+      recordRunError("ngoaidm", { item: "Toàn đợt", code: "",
+        name: "Tải danh sách dược vật tư ngoài DM", reason });
+      ngoaidmLog("Lỗi tải danh sách: " + reason);
+    } finally {
+      if (state.ngoaidmStopped) {
+        chosen.slice(ok + already + failed).forEach((r) =>
+          recordRunError("ngoaidm", { item: "Dòng " + r.line, code: "",
+            name: r.tenVatTu, reason: "Chưa chạy do dừng đợt",
+            detail: "Số giấy phép " + (r.soGiayPhep || "") }));
+      }
+      finishRun("ngoaidm", { success: ok, already, failed,
+        stopped: state.ngoaidmStopped, current: "" });
+      state.ngoaidmRunning = false;
+      const text = runProgressText(state.runs.ngoaidm);
+      if (els.ngoaidmProgress) els.ngoaidmProgress.textContent = text;
+      state.ngoaidmTaskText = text;
+      pushTaskHistory("Dược vật tư ngoài DM BHYT: " + text);
+      setDrugFunction("ngoaidm"); renderNgoaidm();
+    }
+  }
+
+  function setYearEndStep(step) {
+    state.yearEndStep = [1, 2, 3].includes(step) ? step : 1;
+    if (!els.panel) return;
+    for (const n of [1, 2, 3]) {
+      const box = els.panel.querySelector("#ttt-yearend-step-" + n);
+      if (box) box.hidden = n !== state.yearEndStep;
+    }
+    els.panel.querySelectorAll("#ttt-yearend-stepper li").forEach((li) => {
+      const n = Number(li.getAttribute("data-step"));
+      if (n === state.yearEndStep) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+      li.classList.toggle("ttt-step-done", n < state.yearEndStep);
+    });
+    if (els.yearEndBack) {
+      els.yearEndBack.hidden = state.yearEndStep !== 2 ||
+        state.yearEndRunning;
+    }
+    if (els.yearEndNext) els.yearEndNext.hidden = state.yearEndStep !== 1;
+    if (els.yearEndStart) {
+      els.yearEndStart.hidden = state.yearEndStep !== 2;
+    }
+    if (els.yearEndDone) {
+      els.yearEndDone.hidden = state.yearEndStep !== 3 ||
+        state.yearEndRunning;
+    }
+    if (els.yearEndRetry) {
+      els.yearEndRetry.hidden = state.yearEndStep !== 3 ||
+        state.yearEndRunning || !state.yearEndFailedUnits.length;
+      els.yearEndRetry.textContent = "Chạy lại " +
+        state.yearEndFailedUnits.length + " lỗi";
+    }
+    if (state.yearEndStep === 2) renderYearEndPreview();
+    updateYearEndRunButtons();
+    renderChrome();
+  }
+  function renderYearEndSummary(result) {
+    if (!els.yearEndSummary) return;
+    if (!result) { els.yearEndSummary.hidden = true; return; }
+    const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+    const errors = (result.results || []).filter((r) => r.status === "error");
+    els.yearEndSummary.innerHTML =
+      "<div><b>Tổng kết:</b> thành công " + fmt(result.success) +
+      " · đã có " + fmt(result.already) + " · lỗi " + fmt(result.failed) +
+      (result.remaining ? " · chưa chạy " + fmt(result.remaining) : "") +
+      " / " + fmt(result.total) + " đơn vị</div>" +
+      errors.map((r) => '<div class="ttt-yearend-error-line">[' +
+        esc(r.ma) + "] [" + esc(r.ten) + "] — Lỗi: " +
+        esc(r.reason || r.detail || "") + "</div>").join("");
+    els.yearEndSummary.hidden = false;
+  }
+
+  // 0.63 VDH Titanium Admin 2.0: Icon Rail 52px + Context Bar 44px +
+  // một vùng cuộn + Sticky Action Bar + Task/API drawer. Chỉ đổi bố
+  // cục/trình bày; mọi id/handler nghiệp vụ giữ nguyên.
   function buildPanel() {
     const panel = document.createElement("div");
     panel.id = "ttt-panel";
     const logoUrl = (typeof HIS_L3_LOGO_DATA_URI !== "undefined")
       ? HIS_L3_LOGO_DATA_URI : "";
     const isStaff = pageKind === "staff";
+    const isYearEnd = pageKind === "yearend";
+    const isDrug = pageKind === "catalog" || pageKind === "interaction" || pageKind === "dmdc" || pageKind === "ngoaidm";
+    state.activeModule = isStaff ? "staff" : isYearEnd ? "yearend"
+      : isDrug ? "drug" : "staff";
     const staffModuleBtn = isStaff
-      ? '<button type="button" class="ttt-module-btn ttt-module-active" id="ttt-module-staff" aria-current="page">' + ICONS.key + '<span class="ttt-module-label">Reset mật khẩu hàng loạt</span> <span class="ttt-active-badge">Đang dùng</span></button>'
+      ? '<button type="button" class="ttt-module-btn" id="ttt-module-staff" aria-current="page">' + ICONS.key + '<span class="ttt-module-label">Reset mật khẩu hàng loạt</span> <span class="ttt-active-badge">Đang dùng</span></button>'
       : '<button type="button" class="ttt-module-btn" id="ttt-module-staff-open">' + ICONS.key + '<span class="ttt-module-label">Reset mật khẩu hàng loạt</span> <span class="ttt-soon-badge">Mở DM Nhân viên</span></button>';
-    const interactionModuleBtn = '<div class="ttt-module-function-row">' + (isStaff
+    const interactionModuleBtn = '<div class="ttt-function-row">' + (pageKind !== "interaction"
       ? '<button type="button" class="ttt-module-btn" id="ttt-module-interaction-open">' + ICONS.plus + '<span class="ttt-module-label">Tương tác thuốc</span> <span class="ttt-soon-badge">Mở DM Tương tác thuốc</span></button>'
-      : '<button type="button" class="ttt-module-btn ttt-module-active" id="ttt-module-interaction" aria-current="page">' + ICONS.plus + '<span class="ttt-module-label">Tương tác thuốc</span> <span class="ttt-active-badge">Đang dùng</span></button>') +
+      : '<button type="button" class="ttt-module-btn" id="ttt-module-interaction" aria-current="page">' + ICONS.plus + '<span class="ttt-module-label">Tương tác thuốc</span> <span class="ttt-active-badge">Đang dùng</span></button>') +
       '<button type="button" class="ttt-module-reload-btn" id="ttt-interaction-reload" title="Reload trang" aria-label="Reload trang">' + ICONS.refresh + '</button></div>';
     const staffSection =
-      '<div id="ttt-staff-section"' + (isStaff ? "" : " hidden") + ">" +
-        '<div class="ttt-module-title">Nhân viên — Reset mật khẩu hàng loạt</div>' +
-        '<div class="ttt-message" id="ttt-staff-message">Đang tự tải danh sách nhân viên…</div>' +
-        '<button type="button" class="ttt-back-btn ttt-icon-label-btn" id="ttt-staff-load" title="Tải lại danh sách nhân viên" aria-label="Tải lại danh sách nhân viên">' + ICONS.refresh + '<span>Tải lại danh sách nhân viên</span></button>' +
+      '<section id="ttt-staff-section" aria-label="Nhân viên — Reset mật khẩu hàng loạt"' + (state.activeModule === "staff" ? "" : " hidden") + ">" +
+        '<div class="ttt-function-row">' + staffModuleBtn +
+          '<button type="button" class="ttt-module-reload-btn" id="ttt-staff-load" title="Tải lại danh sách nhân viên" aria-label="Tải lại danh sách nhân viên">' + ICONS.refresh + "</button></div>" +
+        '<div class="ttt-message" id="ttt-staff-message" role="status" aria-live="polite">Đang tự tải danh sách nhân viên…</div>' +
         '<div id="ttt-staff-result" hidden>' +
-          '<div class="ttt-summary" id="ttt-staff-summary"></div>' +
-          '<div class="ttt-module-title ttt-staff-step">Check chọn từng người hoặc Check all</div>' +
+          '<div class="ttt-summary ttt-stat-row" id="ttt-staff-summary"></div>' +
           '<div class="ttt-tools">' +
             '<span class="ttt-dropdown-wrap ttt-search-wrap">' +
               '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + '</span>' +
@@ -801,11 +2550,11 @@
             "</select>" +
           "</div>" +
           '<div class="ttt-select-bar">' +
-            '<label class="ttt-check-all">' + ICONS.check + '<input type="checkbox" id="ttt-staff-check-all"> Check all</label>' +
+            '<label class="ttt-check-all"><input type="checkbox" id="ttt-staff-check-all"> Check all</label>' +
             '<button type="button" class="ttt-icon-label-btn" id="ttt-staff-uncheck-all" title="Bỏ chọn tất cả" aria-label="Bỏ chọn tất cả">' + ICONS.x + '<span>Bỏ chọn</span></button>' +
             '<span id="ttt-staff-selected-info"></span>' +
           "</div>" +
-          '<div class="ttt-table-wrap ttt-pair-table-wrap" id="ttt-pair-table-wrap"><table class="ttt-table">' +
+          '<div class="ttt-table-wrap"><table class="ttt-table">' +
             "<thead><tr><th>Chọn</th><th>Nhân viên</th><th>Chức danh / Chức vụ</th><th>Enabled</th></tr></thead>" +
             '<tbody id="ttt-staff-tbody"></tbody></table></div>' +
           '<div class="ttt-pager">' +
@@ -813,100 +2562,252 @@
             '<span id="ttt-staff-page-info"></span>' +
             '<button type="button" id="ttt-staff-next">Sau ›</button>' +
           "</div>" +
-          '<div class="ttt-bulk" id="ttt-staff-reset-box">' +
-            '<div class="ttt-bulk-title">Reset mật khẩu các người đã chọn</div>' +
-            '<div class="ttt-bulk-preview" id="ttt-staff-preview"></div>' +
-            '<div class="ttt-bulk-actions">' +
-              '<button type="button" class="ttt-icon-label-btn" id="ttt-staff-start" disabled>' + ICONS.key + '<span>Reset mật khẩu</span></button>' +
-              '<button type="button" class="ttt-icon-label-btn" id="ttt-staff-stop" title="Dừng reset" aria-label="Dừng reset" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
-            "</div>" +
-            '<div class="ttt-bulk-log" id="ttt-staff-log"></div>' +
-          "</div>" +
+          '<div class="ttt-bulk-preview" id="ttt-staff-preview"></div>' +
+          '<div class="ttt-progress-line" id="ttt-staff-progress" role="status" aria-live="polite"></div>' +
+          exportErrorsBtn("staff") +
         "</div>" +
-      "</div>";
+      "</section>";
 
-    panel.innerHTML =
-      '<div class="ttt-head">' +
-        (logoUrl ? '<img class="ttt-logo" src="' + esc(logoUrl) +
-          '" width="40" height="40" alt="Logo His L3 - VDH Tool">' : "") +
-        '<div class="ttt-head-text"><div class="ttt-title">His L3 - VDH Tool 0.51</div>' +
-        '<div class="ttt-unit" id="ttt-unit">Đang đọc tên đơn vị…</div>' +
-        '<div class="ttt-screen" id="ttt-screen">' + esc(screenLabel(pageKind)) + "</div></div>" +
-        '<span class="ttt-head-actions">' +
-          '<button type="button" class="ttt-theme-btn" id="ttt-theme-toggle" aria-label="Chế độ sáng, bấm để chuyển sang tối" title="Chuyển sáng/tối"></button>' +
-          '<button type="button" class="ttt-icon-btn ttt-close-btn" id="ttt-close" aria-label="Tắt sidepanel" title="Tắt sidepanel — bấm icon addon để mở lại">' + ICONS.x + '</button>' +
-        "</span>" +
-      "</div>" +
-      '<div class="ttt-body" id="ttt-body">' +
-        '<div class="ttt-update" id="ttt-update" hidden>' +
-          '<button type="button" class="ttt-update-toggle" id="ttt-update-toggle" aria-expanded="false">' +
-            ICONS.download + '<span id="ttt-update-status"></span>' +
-            '<span class="ttt-module-chevron" aria-hidden="true">' + ICONS.chevron + "</span></button>" +
-          '<div class="ttt-update-details" id="ttt-update-details" hidden>' +
-            '<div class="ttt-update-notes" id="ttt-update-notes" hidden></div>' +
-            '<a class="ttt-update-download" id="ttt-update-download" href="#" ' +
-              'target="_blank" rel="noopener noreferrer" hidden>' + ICONS.download +
-              "<span>Tải về</span></a>" +
+    const yearEndModuleBtn = isYearEnd
+      ? '<button type="button" class="ttt-module-btn" id="ttt-module-yearend" aria-current="page">' + ICONS.book + '<span class="ttt-module-label">Tạo quyển số giấy nghỉ ốm</span> <span class="ttt-active-badge">Đang dùng</span></button>'
+      : '<button type="button" class="ttt-module-btn" id="ttt-module-yearend-open">' + ICONS.book + '<span class="ttt-module-label">Tạo quyển số giấy nghỉ ốm</span> <span class="ttt-soon-badge">Mở quyển lai giấy nghỉ ốm</span></button>';
+    const yearEndYearNow = new Date().getFullYear();
+    const yearEndSection =
+      '<section id="ttt-yearend-section" aria-label="Cuối năm — Tạo quyển số giấy nghỉ ốm hàng loạt"' + (state.activeModule === "yearend" ? "" : " hidden") + ">" +
+        '<div class="ttt-function-row">' + yearEndModuleBtn +
+          '<button type="button" class="ttt-module-reload-btn" id="ttt-yearend-load" title="Đọc lại đơn vị gốc" aria-label="Đọc lại đơn vị gốc">' + ICONS.refresh + "</button></div>" +
+        '<ol class="ttt-stepper" id="ttt-yearend-stepper" aria-label="Các bước tạo quyển">' +
+          '<li data-step="1" aria-current="step"><span class="ttt-step-num">1</span>Chọn</li>' +
+          '<li data-step="2"><span class="ttt-step-num">2</span>Xem trước</li>' +
+          '<li data-step="3"><span class="ttt-step-num">3</span>Chạy</li>' +
+        "</ol>" +
+        '<div class="ttt-message" id="ttt-yearend-message" role="status" aria-live="polite">Đang tự tải danh sách quyển của đơn vị gốc…</div>' +
+        '<div id="ttt-yearend-step-1">' +
+          '<div class="ttt-yearend-form">' +
+            '<label class="ttt-yearend-field">Năm đích (*)' +
+              '<input type="number" id="ttt-yearend-year" min="2000" max="2100" step="1" value="' + yearEndYearNow + '" aria-label="Năm đích tạo quyển"></label>' +
           "</div>" +
-        "</div>" +
-        // Quy tắc hàng nút module: thêm module/chức năng mới thì thêm nút
-        // kế bên trong .ttt-module-bar (cùng hàng, CSS tự chia đều theo số
-        // nút, tối đa 4 nút/hàng rồi xuống hàng) và menu xổ bên dưới hàng.
-        '<nav class="ttt-modules" aria-label="Nhóm chức năng His L3 - VDH Tool">' +
-          '<div class="ttt-module-bar">' +
-            '<button type="button" class="ttt-module-group-btn" data-module-group="staff" aria-expanded="' + (isStaff ? "true" : "false") + '" aria-controls="ttt-module-menu-staff"><span>Nhân viên</span><span class="ttt-module-chevron" aria-hidden="true">' + ICONS.chevron + "</span></button>" +
-            '<button type="button" class="ttt-module-group-btn" data-module-group="drug" aria-expanded="' + (isStaff ? "false" : "true") + '" aria-controls="ttt-module-menu-drug"><span>Dược</span><span class="ttt-module-chevron" aria-hidden="true">' + ICONS.chevron + "</span></button>" +
-          "</div>" +
-          '<div class="ttt-module-menu" id="ttt-module-menu-staff"' + (isStaff ? "" : " hidden") + ">" +
-            staffModuleBtn +
-          "</div>" +
-          '<div class="ttt-module-menu" id="ttt-module-menu-drug"' + (isStaff ? " hidden" : "") + ">" +
-            interactionModuleBtn +
-          "</div>" +
-        "</nav>" +
-        staffSection +
-        '<div id="ttt-drug-section"' + (isStaff ? " hidden" : "") + ">" +
-        '<div class="ttt-module-title">Dược — Tương tác thuốc</div>' +
-        '<div class="ttt-module-subtitle">Theo Quyết định 5948/QĐ-BYT ngày 30/12/2021</div>' +
-        '<div class="ttt-progress-line" id="ttt-progress-line" role="status" aria-live="polite"></div>' +
-        '<div class="ttt-drug-actions">' +
-          '<button type="button" class="ttt-main-btn ttt-icon-label-btn" id="ttt-run">' + ICONS.refresh + '<span>Lấy DM</span></button>' +
-          '<button type="button" class="ttt-main-btn ttt-icon-label-btn" id="ttt-add" disabled>' + ICONS.plus + '<span>Thêm tương tác</span></button>' +
-          '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-pause" disabled>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
-        "</div>" +
-        '<div id="ttt-result" hidden>' +
-          '<div class="ttt-summary" id="ttt-summary"></div>' +
-          '<div class="ttt-group-checks" id="ttt-group-checks">' +
-            '<span class="ttt-dropdown-wrap ttt-search-wrap ttt-drug-search-wrap">' +
-              '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + '</span>' +
-              '<input type="search" id="ttt-drug-search" placeholder="Tìm theo hoạt chất, tên thuốc, mã VT" aria-label="Tìm theo hoạt chất, tên thuốc, mã VT" autocomplete="off">' +
+          '<div class="ttt-bulk-preview" id="ttt-yearend-auto"></div>' +
+          '<div class="ttt-tools">' +
+            '<span class="ttt-dropdown-wrap ttt-search-wrap">' +
+              '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + "</span>" +
+              '<input type="search" id="ttt-yearend-search" placeholder="Tìm mã/tên đơn vị (không dấu)" aria-label="Tìm mã hoặc tên đơn vị, không dấu" autocomplete="off">' +
             "</span>" +
           "</div>" +
-          '<div class="ttt-table-wrap ttt-pair-table-wrap" id="ttt-pair-table-wrap"><table class="ttt-table">' +
-            '<thead><tr><th class="ttt-pair-check-cell"><label class="ttt-pair-check-all"><input type="checkbox" id="ttt-pair-check-all" aria-label="Check all cặp đang hiện"> Check all</label></th><th>Cặp BYT</th><th>Thuốc 1</th><th>Thuốc 2</th><th>Mức</th></tr></thead>' +
-            '<tbody id="ttt-tbody"></tbody></table></div>' +
-          '<div class="ttt-page-info" id="ttt-page-info"></div>' +
-          '<div class="ttt-bulk-log" id="ttt-bulk-log"></div>' +
-          '<div class="ttt-diagnostics-frame" id="ttt-drug-form-frame" hidden>' +
-            '<button type="button" class="ttt-diagnostics-copy" id="ttt-drug-form-copy" title="Sao chép chẩn đoán form Tương tác thuốc" aria-label="Sao chép chẩn đoán form Tương tác thuốc" disabled>' + ICONS.copy + '</button>' +
-            '<pre class="ttt-diagnostics" id="ttt-drug-form-diagnostics"></pre>' +
+          '<div class="ttt-select-bar">' +
+            '<label class="ttt-check-all"><input type="checkbox" id="ttt-yearend-check-all" aria-label="Check all đơn vị đang hiện"> Check all</label>' +
+            '<span id="ttt-yearend-selected-info"></span>' +
           "</div>" +
+          '<div class="ttt-yearend-units" id="ttt-yearend-units" role="group" aria-label="Danh sách đơn vị tạo quyển"></div>' +
         "</div>" +
+        '<div id="ttt-yearend-step-2" hidden>' +
+          '<div class="ttt-bulk-preview" id="ttt-yearend-preview"></div>' +
         "</div>" +
-        // Khung Bắt API cố định cuối panel, luôn hiện mặc định: mọi thao
-        // tác Nhân viên/Dược tự bắt API nền. Icon copy nằm trong từng ô
-        // chẩn đoán (form Tương tác thuốc và Bắt API), mặc định ẩn, rê
-        // chuột vào ô hoặc focus bàn phím mới hiện; không icon cạnh chữ
-        // Bắt API.
-        '<section class="ttt-api-capture" id="ttt-api-capture" aria-label="Bắt API">' +
-          '<div class="ttt-api-capture-head"><span class="ttt-api-capture-title">Bắt API</span></div>' +
-          '<div class="ttt-diagnostics-frame ttt-api-capture-frame" id="ttt-api-capture-frame">' +
-            '<button type="button" class="ttt-diagnostics-copy" id="ttt-api-capture-copy" title="Sao chép chẩn đoán Bắt API" aria-label="Sao chép chẩn đoán Bắt API" disabled>' + ICONS.copy + '</button>' +
-            '<pre class="ttt-diagnostics" id="ttt-api-capture-diagnostics"></pre>' +
-          "</div>" +
-        "</section>" +
+        '<div id="ttt-yearend-step-3" hidden>' +
+          '<div class="ttt-progress-line" id="ttt-yearend-progress" role="status" aria-live="polite"></div>' +
+          '<div class="ttt-yearend-summary" id="ttt-yearend-summary" hidden></div>' +
+          exportErrorsBtn("yearend") +
+        "</div>" +
+      "</section>";
+
+    const dmdcModuleBtn = '<div class="ttt-function-row">' +
+      '<button type="button" class="ttt-module-btn" id="ttt-module-dmdc">' + ICONS.plus +
+      '<span class="ttt-module-label">Thêm thuốc vào DMDC SYT</span> ' +
+      '<span class="' + (pageKind === "dmdc" ? "ttt-active-badge" : "ttt-soon-badge") + '" id="ttt-dmdc-badge">' + (pageKind === "dmdc" ? "Đang dùng" : "Mở DMDC SYT") + '</span></button></div>';
+    const dmdcBlock =
+      '<div id="ttt-dmdc-block" hidden>' +
+        '<div class="ttt-module-subtitle">Mã thuốc bắt đầu 05 = thuốc YHCT, còn lại Tân dược. File đọc local, không gửi đi.</div>' +
+        '<div class="ttt-dmdc-actions"><label class="ttt-ghost-btn" for="ttt-dmdc-file">Chọn file Excel ánh xạ (.xlsx)</label></div>' +
+        '<input type="file" id="ttt-dmdc-file" accept=".xlsx" aria-label="Chọn file Excel ánh xạ thuốc" hidden>' +
+        '<div class="ttt-message" id="ttt-dmdc-message" role="status" aria-live="polite">Chưa import file. Bấm chức năng này addon tự vào màn DMDC SYT. Hãng sản xuất chưa có trong danh sách thì addon tự thêm mới rồi quay lại, người dùng không phải thao tác.</div>' +
+        '<div class="ttt-summary ttt-stat-row" id="ttt-dmdc-summary"></div>' +
+        '<div class="ttt-select-bar"><label class="ttt-check-all"><input type="checkbox" id="ttt-dmdc-check-all" aria-label="Check all thuốc DMDC SYT"> Check all</label>' +
+        '<span id="ttt-dmdc-selected-info"></span></div>' +
+        '<div class="ttt-dmdc-list" id="ttt-dmdc-list" role="list" aria-label="Danh sách thuốc import"></div>' +
+        '<div class="ttt-progress-line" id="ttt-dmdc-progress" role="status" aria-live="polite"></div>' +
+        exportErrorsBtn("dmdc") +
       "</div>";
-    document.body.appendChild(panel);
+    const ngoaidmModuleBtn = '<div class="ttt-function-row">' +
+      '<button type="button" class="ttt-module-btn" id="ttt-module-ngoaidm">' + ICONS.plus +
+      '<span class="ttt-module-label">Thêm Dược vật tư ngoài DM BHYT</span> ' +
+      '<span class="' + (pageKind === "ngoaidm" ? "ttt-active-badge" : "ttt-soon-badge") + '" id="ttt-ngoaidm-badge">' + (pageKind === "ngoaidm" ? "Đang dùng" : "Mở Dược vật tư ngoài DM") + '</span></button></div>';
+    const ngoaidmBlock =
+      '<div id="ttt-ngoaidm-block" hidden>' +
+        '<div class="ttt-dmdc-actions">' +
+        '<button type="button" class="ttt-ghost-btn" id="ttt-ngoaidm-template">Xuất file mẫu</button>' +
+        '<label class="ttt-ghost-btn" for="ttt-ngoaidm-file">Import file mẫu đã điền (.csv/.xlsx)</label>' +
+        '<input type="file" id="ttt-ngoaidm-file" accept=".csv,.xlsx" aria-label="Import file mẫu dược vật tư ngoài DM BHYT đã điền" hidden></div>' +
+        '<div class="ttt-message" id="ttt-ngoaidm-message" role="status" aria-live="polite">Xuất file mẫu Excel 3 sheet (sheet DM import: cột bắt buộc ghi * (bắt buộc); sheet Loại vật tư, sheet Là thuốc để chọn), điền rồi import lại. Bấm chức năng này addon tự vào màn Dược vật tư ngoài DM BHYT.</div>' +
+        '<div class="ttt-summary ttt-stat-row" id="ttt-ngoaidm-summary"></div>' +
+        '<div class="ttt-select-bar"><label class="ttt-check-all"><input type="checkbox" id="ttt-ngoaidm-check-all" aria-label="Check all dược vật tư ngoài DM BHYT"> Check all</label>' +
+        '<span id="ttt-ngoaidm-selected-info"></span></div>' +
+        '<div class="ttt-dmdc-list" id="ttt-ngoaidm-list" role="list" aria-label="Danh sách dược vật tư import"></div>' +
+        '<div class="ttt-progress-line" id="ttt-ngoaidm-progress" role="status" aria-live="polite"></div>' +
+        exportErrorsBtn("ngoaidm") +
+      "</div>";
+    const drugSection =
+      '<section id="ttt-drug-section" aria-label="Dược"' + (state.activeModule === "drug" ? "" : " hidden") + ">" +
+        interactionModuleBtn + dmdcModuleBtn + dmdcBlock + ngoaidmModuleBtn + ngoaidmBlock +
+        '<div id="ttt-interaction-block">' +
+        '<div class="ttt-module-subtitle">Theo Quyết định 5948/QĐ-BYT ngày 30/12/2021</div>' +
+        '<div class="ttt-drug-head">' +
+          '<div class="ttt-progress-line" id="ttt-progress-line" role="status" aria-live="polite"></div>' +
+          '<button type="button" class="ttt-module-reload-btn" id="ttt-run" title="Lấy DM" aria-label="Lấy DM">' + ICONS.refresh + "</button>" +
+        "</div>" +
+        exportErrorsBtn("interaction") +
+        '<div id="ttt-result" hidden>' +
+          '<div class="ttt-summary ttt-stat-row" id="ttt-summary"></div>' +
+          '<div class="ttt-group-checks" id="ttt-group-checks">' +
+            '<div class="ttt-tools"><span class="ttt-dropdown-wrap ttt-search-wrap ttt-drug-search-wrap">' +
+              '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + '</span>' +
+              '<input type="search" id="ttt-drug-search" placeholder="Tìm theo hoạt chất, tên thuốc, mã VT" aria-label="Tìm theo hoạt chất, tên thuốc, mã VT" autocomplete="off">' +
+            "</span></div>" +
+          "</div>" +
+          '<div class="ttt-select-bar">' +
+            '<label class="ttt-pair-check-all"><input type="checkbox" id="ttt-pair-check-all" aria-label="Check all cặp đang hiện"> Check all</label>' +
+            '<span id="ttt-page-info"></span>' +
+          "</div>" +
+          '<div class="ttt-pair-list" id="ttt-tbody" role="list" aria-label="Danh sách cặp tương tác"></div>' +
+        "</div></div>" +
+      "</section>";
+
+    const railBtn = (group, icon, label, current) =>
+      '<button type="button" class="ttt-rail-btn" data-module-group="' + group +
+      '" aria-label="' + label + '" title="' + label + '"' +
+      (current ? ' aria-current="page"' : "") + ">" + icon +
+      "<span>" + label + "</span></button>";
+    panel.innerHTML =
+      '<nav class="ttt-rail" aria-label="Nhóm chức năng His L3 - VDH Tool">' +
+        (logoUrl ? '<img class="ttt-logo" src="' + esc(logoUrl) +
+          '" width="28" height="28" alt="Logo His L3 - VDH Tool">' : "") +
+        railBtn("staff", ICONS.users, "Nhân viên", state.activeModule === "staff") +
+        railBtn("drug", ICONS.pill, "Dược", state.activeModule === "drug") +
+        railBtn("yearend", ICONS.calendar, "Cuối năm", state.activeModule === "yearend") +
+        '<div class="ttt-rail-spacer"></div>' +
+        '<button type="button" class="ttt-rail-btn" id="ttt-rail-tasks" aria-label="Nhiệm vụ" title="Nhiệm vụ" aria-expanded="false" aria-controls="ttt-drawer">' +
+          ICONS.tasks + "<span>Nhiệm vụ</span>" +
+          '<span class="ttt-rail-badge" id="ttt-task-badge" hidden>0</span></button>' +
+        '<button type="button" class="ttt-rail-btn" id="ttt-rail-api" aria-label="Bắt API" title="Bắt API" aria-expanded="false" aria-controls="ttt-drawer">' +
+          ICONS.activity + "<span>API</span></button>" +
+        '<div class="ttt-rail-version" id="ttt-rail-version" title="His L3 - VDH Tool 0.78">0.78</div>' +
+      "</nav>" +
+      '<div class="ttt-main">' +
+        '<header class="ttt-context">' +
+          '<div class="ttt-head-text">' +
+            '<div class="ttt-unit" id="ttt-unit">Đang đọc tên đơn vị…</div>' +
+            '<div class="ttt-screen"><span class="ttt-title">His L3 - VDH Tool 0.78</span> · <span id="ttt-screen">' +
+              esc(screenLabel(pageKind)) + "</span></div>" +
+          "</div>" +
+          '<span class="ttt-head-actions">' +
+            '<button type="button" class="ttt-theme-btn" id="ttt-theme-toggle" aria-label="Chế độ sáng, bấm để chuyển sang tối" title="Chuyển sáng/tối"></button>' +
+            '<button type="button" class="ttt-icon-btn ttt-close-btn" id="ttt-close" aria-label="Tắt sidepanel" title="Tắt sidepanel — bấm icon addon để mở lại">' + ICONS.x + "</button>" +
+          "</span>" +
+        "</header>" +
+        '<div class="ttt-body" id="ttt-body">' +
+          '<div class="ttt-update" id="ttt-update" hidden>' +
+            '<button type="button" class="ttt-update-toggle" id="ttt-update-toggle" aria-expanded="false">' +
+              ICONS.download + '<span id="ttt-update-status"></span>' +
+              '<span class="ttt-module-chevron" aria-hidden="true">' + ICONS.chevron + "</span></button>" +
+            '<div class="ttt-update-details" id="ttt-update-details" hidden>' +
+              '<div class="ttt-update-notes" id="ttt-update-notes" hidden></div>' +
+              '<a class="ttt-update-download" id="ttt-update-download" href="#" ' +
+                'target="_blank" rel="noopener noreferrer" hidden>' + ICONS.download +
+                "<span>Tải về</span></a>" +
+            "</div>" +
+          "</div>" +
+          staffSection + drugSection + yearEndSection +
+        "</div>" +
+        '<footer class="ttt-action-bar" aria-label="Hành động chính">' +
+          '<div class="ttt-action-summary" id="ttt-action-summary" role="status" aria-live="polite"></div>' +
+          '<div class="ttt-action-group" id="ttt-action-staff">' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-staff-stop" title="Dừng reset" aria-label="Dừng reset" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-staff-start" disabled>' + ICONS.key + '<span>Reset mật khẩu</span></button>' +
+          "</div>" +
+          '<div class="ttt-action-group" id="ttt-action-drug" hidden>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-pause" disabled hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-add" disabled>' + ICONS.plus + '<span>Thêm tương tác</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-dmdc-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-dmdc-stop" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-dmdc-add-one" hidden>' + ICONS.plus + '<span>Thêm thuốc này</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-dmdc-start" disabled hidden>' + ICONS.plus + '<span>Thêm hàng loạt đã chọn</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ngoaidm-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ngoaidm-stop" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-ngoaidm-start" disabled hidden>' + ICONS.plus + '<span>Thêm hàng loạt đã chọn</span></button>' +
+          "</div>" +
+          '<div class="ttt-action-group" id="ttt-action-yearend" hidden>' +
+            '<button type="button" class="ttt-ghost-btn" id="ttt-yearend-back" hidden>‹ Quay lại</button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-yearend-pause" hidden>' + ICONS.pause + "<span>Tạm dừng</span></button>" +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-yearend-stop" hidden>' + ICONS.stop + "<span>Dừng</span></button>" +
+            '<button type="button" class="ttt-ghost-btn" id="ttt-yearend-retry" hidden>Chạy lại phần lỗi</button>' +
+            '<button type="button" class="ttt-primary-btn" id="ttt-yearend-next">Tiếp tục ›</button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-yearend-start" disabled hidden>' + ICONS.book + "<span>Tạo quyển hàng loạt</span></button>" +
+            '<button type="button" class="ttt-primary-btn" id="ttt-yearend-done" hidden>Xong</button>' +
+          "</div>" +
+        "</footer>" +
+      "</div>" +
+      // Drawer chung Task Center + Bắt API: trượt đè vùng nội dung,
+      // không đè rail; đóng bằng ×/Esc/bấm lại icon rail.
+      '<aside class="ttt-drawer" id="ttt-drawer" role="dialog" aria-label="Nhiệm vụ và Bắt API" hidden>' +
+        '<div class="ttt-drawer-head">' +
+          '<span class="ttt-drawer-title" id="ttt-drawer-title">Nhiệm vụ</span>' +
+          '<button type="button" class="ttt-icon-btn ttt-close-btn" id="ttt-drawer-close" aria-label="Đóng ngăn Nhiệm vụ" title="Đóng (Esc)">' + ICONS.x + "</button>" +
+        "</div>" +
+        '<div class="ttt-drawer-tabs" role="tablist" aria-label="Nhiệm vụ hoặc Bắt API">' +
+          '<button type="button" class="ttt-drawer-tab" id="ttt-tab-tasks" role="tab" aria-selected="true" aria-controls="ttt-drawer-tasks">Đợt chạy</button>' +
+          '<button type="button" class="ttt-drawer-tab" id="ttt-tab-api" role="tab" aria-selected="false" aria-controls="ttt-drawer-api">Bắt API</button>' +
+        "</div>" +
+        '<div class="ttt-drawer-body">' +
+          '<div id="ttt-drawer-tasks" role="tabpanel" aria-labelledby="ttt-tab-tasks">' +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Nhân viên — Reset mật khẩu</div>' +
+              '<div class="ttt-task-meta" id="ttt-task-staff-meta">Chưa chạy đợt nào trong phiên này.</div>' +
+              '<div class="ttt-bulk-log" id="ttt-staff-log" role="log" aria-label="Nhật ký reset mật khẩu"></div>' +
+              exportErrorsBtn("staff") + "</div>" +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Dược — Thêm tương tác</div>' +
+              '<div class="ttt-task-meta" id="ttt-task-drug-meta">Chưa chạy đợt nào trong phiên này.</div>' +
+              '<div class="ttt-bulk-log" id="ttt-bulk-log" role="log" aria-label="Nhật ký thêm tương tác"></div>' +
+              exportErrorsBtn("interaction") +
+              '<div class="ttt-diagnostics-frame" id="ttt-drug-form-frame" hidden>' +
+                '<button type="button" class="ttt-diagnostics-copy" id="ttt-drug-form-copy" title="Sao chép chẩn đoán form Tương tác thuốc" aria-label="Sao chép chẩn đoán form Tương tác thuốc" disabled>' + ICONS.copy + '</button>' +
+                '<pre class="ttt-diagnostics" id="ttt-drug-form-diagnostics"></pre>' +
+              "</div></div>" +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Dược — Thêm thuốc DMDC SYT</div>' +
+              '<div class="ttt-task-meta" id="ttt-task-dmdc-meta">Chưa chạy đợt nào trong phiên này.</div>' +
+              '<div class="ttt-bulk-log" id="ttt-dmdc-log" role="log" aria-label="Nhật ký thêm thuốc DMDC SYT"></div>' +
+              exportErrorsBtn("dmdc") + "</div>" +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Dược — Thêm Dược vật tư ngoài DM BHYT</div>' +
+              '<div class="ttt-task-meta" id="ttt-task-ngoaidm-meta">Chưa chạy đợt nào trong phiên này.</div>' +
+              '<div class="ttt-bulk-log" id="ttt-ngoaidm-log" role="log" aria-label="Nhật ký thêm dược vật tư ngoài DM BHYT"></div>' +
+              exportErrorsBtn("ngoaidm") + "</div>" +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Cuối năm — Tạo quyển</div>' +
+              '<div class="ttt-task-meta" id="ttt-task-yearend-meta">Chưa chạy đợt nào trong phiên này.</div>' +
+              '<div class="ttt-yearend-errors" id="ttt-yearend-errors" role="log" aria-live="polite" aria-label="Đơn vị lỗi"></div>' +
+              '<div class="ttt-bulk-log" id="ttt-yearend-log" role="log" aria-label="Nhật ký tạo quyển"></div>' +
+              exportErrorsBtn("yearend") + "</div>" +
+            '<div class="ttt-task-card"><div class="ttt-task-title">Lịch sử phiên</div>' +
+              '<button type="button" class="ttt-ghost-btn" id="ttt-task-copy">' + ICONS.copy + '<span>Sao chép tổng kết</span></button>' +
+              exportErrorsBtn("all") +
+              '<div class="ttt-task-history" id="ttt-task-history">Chưa có đợt chạy nào xong trong phiên này.</div></div>' +
+          "</div>" +
+          '<div id="ttt-drawer-api" role="tabpanel" aria-labelledby="ttt-tab-api" hidden>' +
+            '<section class="ttt-api-capture" id="ttt-api-capture" aria-label="Bắt API">' +
+              '<div class="ttt-api-tools">' +
+                '<span class="ttt-dropdown-wrap ttt-search-wrap">' +
+                  '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + "</span>" +
+                  '<input type="search" id="ttt-api-filter" placeholder="Lọc endpoint, method, trạng thái" aria-label="Lọc Bắt API theo endpoint, method hoặc trạng thái" autocomplete="off">' +
+                "</span>" +
+                '<span class="ttt-api-count" id="ttt-api-count"></span>' +
+              "</div>" +
+              '<div class="ttt-api-list" id="ttt-api-list" aria-label="Danh sách request đã bắt"></div>' +
+              '<div class="ttt-diagnostics-frame ttt-api-capture-frame" id="ttt-api-capture-frame">' +
+                '<button type="button" class="ttt-diagnostics-copy" id="ttt-api-capture-copy" title="Sao chép chẩn đoán Bắt API" aria-label="Sao chép chẩn đoán Bắt API" disabled>' + ICONS.copy + '</button>' +
+                '<pre class="ttt-diagnostics" id="ttt-api-capture-diagnostics"></pre>' +
+              "</div>" +
+            "</section>" +
+          "</div>" +
+        "</div>" +
+      "</aside>";
+    // 0.62: KHÔNG gắn panel vào trang HIS (không overlay che trình
+    // duyệt); cây panel tách rời, sidepanel render snapshot.
     els = {
       panel,
       unit: panel.querySelector("#ttt-unit"),
@@ -923,8 +2824,34 @@
       drugSearch: panel.querySelector("#ttt-drug-search"),
       tbody: panel.querySelector("#ttt-tbody"),
       pageInfo: panel.querySelector("#ttt-page-info"),
-      pairTableWrap: panel.querySelector("#ttt-pair-table-wrap"),
+      pairTableWrap: panel.querySelector("#ttt-body"),
       bulkLog: panel.querySelector("#ttt-bulk-log"),
+      dmdcBlock: panel.querySelector("#ttt-dmdc-block"),
+      interactionBlock: panel.querySelector("#ttt-interaction-block"),
+      dmdcMessage: panel.querySelector("#ttt-dmdc-message"),
+      dmdcSummary: panel.querySelector("#ttt-dmdc-summary"),
+      dmdcList: panel.querySelector("#ttt-dmdc-list"),
+      dmdcCheckAll: panel.querySelector("#ttt-dmdc-check-all"),
+      dmdcSelectedInfo: panel.querySelector("#ttt-dmdc-selected-info"),
+      dmdcProgress: panel.querySelector("#ttt-dmdc-progress"),
+      dmdcStart: panel.querySelector("#ttt-dmdc-start"),
+      dmdcAddOne: panel.querySelector("#ttt-dmdc-add-one"),
+      dmdcPause: panel.querySelector("#ttt-dmdc-pause"),
+      dmdcStop: panel.querySelector("#ttt-dmdc-stop"),
+      dmdcLog: panel.querySelector("#ttt-dmdc-log"),
+      taskDmdcMeta: panel.querySelector("#ttt-task-dmdc-meta"),
+      ngoaidmBlock: panel.querySelector("#ttt-ngoaidm-block"),
+      ngoaidmMessage: panel.querySelector("#ttt-ngoaidm-message"),
+      ngoaidmSummary: panel.querySelector("#ttt-ngoaidm-summary"),
+      ngoaidmList: panel.querySelector("#ttt-ngoaidm-list"),
+      ngoaidmCheckAll: panel.querySelector("#ttt-ngoaidm-check-all"),
+      ngoaidmSelectedInfo: panel.querySelector("#ttt-ngoaidm-selected-info"),
+      ngoaidmProgress: panel.querySelector("#ttt-ngoaidm-progress"),
+      ngoaidmStart: panel.querySelector("#ttt-ngoaidm-start"),
+      ngoaidmPause: panel.querySelector("#ttt-ngoaidm-pause"),
+      ngoaidmStop: panel.querySelector("#ttt-ngoaidm-stop"),
+      ngoaidmLog: panel.querySelector("#ttt-ngoaidm-log"),
+      taskNgoaidmMeta: panel.querySelector("#ttt-task-ngoaidm-meta"),
       drugFormFrame: panel.querySelector("#ttt-drug-form-frame"),
       drugFormDiagnostics: panel.querySelector("#ttt-drug-form-diagnostics"),
       drugFormCopy: panel.querySelector("#ttt-drug-form-copy"),
@@ -940,6 +2867,17 @@
       apiCaptureCopy: panel.querySelector("#ttt-api-capture-copy"),
       apiCaptureFrame: panel.querySelector("#ttt-api-capture-frame"),
       apiCaptureDiagnostics: panel.querySelector("#ttt-api-capture-diagnostics"),
+      apiFilter: panel.querySelector("#ttt-api-filter"),
+      apiCount: panel.querySelector("#ttt-api-count"),
+      apiList: panel.querySelector("#ttt-api-list"),
+      actionSummary: panel.querySelector("#ttt-action-summary"),
+      drawer: panel.querySelector("#ttt-drawer"),
+      drawerTitle: panel.querySelector("#ttt-drawer-title"),
+      taskBadge: panel.querySelector("#ttt-task-badge"),
+      taskStaffMeta: panel.querySelector("#ttt-task-staff-meta"),
+      taskDrugMeta: panel.querySelector("#ttt-task-drug-meta"),
+      taskYearEndMeta: panel.querySelector("#ttt-task-yearend-meta"),
+      taskHistory: panel.querySelector("#ttt-task-history"),
       staffMessage: panel.querySelector("#ttt-staff-message"),
       staffResult: panel.querySelector("#ttt-staff-result"),
       staffSummary: panel.querySelector("#ttt-staff-summary"),
@@ -957,12 +2895,41 @@
       staffStart: panel.querySelector("#ttt-staff-start"),
       staffStop: panel.querySelector("#ttt-staff-stop"),
       staffLog: panel.querySelector("#ttt-staff-log"),
+      yearEndMessage: panel.querySelector("#ttt-yearend-message"),
+      yearEndYear: panel.querySelector("#ttt-yearend-year"),
+      yearEndAuto: panel.querySelector("#ttt-yearend-auto"),
+      yearEndSearch: panel.querySelector("#ttt-yearend-search"),
+      yearEndCheckAll: panel.querySelector("#ttt-yearend-check-all"),
+      yearEndSelectedInfo: panel.querySelector("#ttt-yearend-selected-info"),
+      yearEndUnits: panel.querySelector("#ttt-yearend-units"),
+      yearEndLoad: panel.querySelector("#ttt-yearend-load"),
+      yearEndPreview: panel.querySelector("#ttt-yearend-preview"),
+      yearEndProgress: panel.querySelector("#ttt-yearend-progress"),
+      yearEndStart: panel.querySelector("#ttt-yearend-start"),
+      yearEndPause: panel.querySelector("#ttt-yearend-pause"),
+      yearEndStop: panel.querySelector("#ttt-yearend-stop"),
+      yearEndLog: panel.querySelector("#ttt-yearend-log"),
+      yearEndErrors: panel.querySelector("#ttt-yearend-errors"),
+      yearEndBack: panel.querySelector("#ttt-yearend-back"),
+      yearEndNext: panel.querySelector("#ttt-yearend-next"),
+      yearEndRetry: panel.querySelector("#ttt-yearend-retry"),
+      yearEndDone: panel.querySelector("#ttt-yearend-done"),
+      yearEndSummary: panel.querySelector("#ttt-yearend-summary"),
     };
     panel.querySelector("#ttt-close").addEventListener("click", () => {
-      // Tắt hẳn sidepanel và ghi nhớ; bấm icon addon để mở lại.
-      setPanelVisible(false);
+      try {
+        const done = chrome.runtime.sendMessage(
+          { type: SIDEPANEL_CLOSE_TYPE });
+        if (done && done.catch) done.catch(() => {});
+      } catch (_) { /* sidepanel tự đóng bằng window.close */ }
     });
-    panel.classList.toggle("ttt-hidden", !state.panelVisible);
+    panel.classList.remove("ttt-hidden");
+    if (typeof MutationObserver !== "undefined") {
+      new MutationObserver(schedulePanelSnapshot).observe(panel,
+        { childList: true, subtree: true, attributes: true,
+          characterData: true });
+    }
+    schedulePanelSnapshot();
     els.themeToggle.addEventListener("click", () => {
       state.themeChosen = true;
       applyTheme(state.theme === "dark" ? "light" : "dark", true);
@@ -971,17 +2938,33 @@
     initTheme().catch(() => {});
     panel.querySelectorAll("[data-module-group]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const open = btn.getAttribute("aria-expanded") !== "true";
-        // Hai nút cùng hàng: bấm nút nào chỉ xổ chức năng module đó
-        // bên dưới, module còn lại đóng để trạng thái rõ ràng.
-        panel.querySelectorAll("[data-module-group]").forEach((other) => {
-          const otherMenu = panel.querySelector(
-            "#" + other.getAttribute("aria-controls"));
-          const otherOpen = other === btn && open;
-          other.setAttribute("aria-expanded", otherOpen ? "true" : "false");
-          if (otherMenu) otherMenu.hidden = !otherOpen;
-        });
+        // 0.73: bấm rail tự điều hướng đến trang của module. Rail Dược
+        // vào đúng chức năng Dược đang chọn; đang ở một trang Dược bất
+        // kỳ (kể cả DM Dược vật tư khi Load DM) thì chỉ hiện section,
+        // không kéo khỏi luồng đang chạy.
+        const group = btn.getAttribute("data-module-group");
+        if (group === "drug" &&
+            ["catalog", "interaction", "dmdc", "ngoaidm", "manufacturer"]
+              .includes(pageKind)) {
+          setActiveModule("drug"); return;
+        }
+        navigateToFeature(group === "drug" ? state.drugFunction : group)
+          .catch(() => {});
       });
+    });
+    panel.querySelector("#ttt-rail-tasks").addEventListener("click",
+      () => toggleDrawer("tasks"));
+    panel.querySelector("#ttt-rail-api").addEventListener("click",
+      () => toggleDrawer("api"));
+    panel.querySelector("#ttt-drawer-close").addEventListener("click",
+      () => toggleDrawer(null));
+    panel.querySelector("#ttt-tab-tasks").addEventListener("click",
+      () => setDrawerTab("tasks"));
+    panel.querySelector("#ttt-tab-api").addEventListener("click",
+      () => setDrawerTab("api"));
+    els.apiFilter.addEventListener("input", () => {
+      state.apiFilter = els.apiFilter.value;
+      renderApiCaptureDiagnostics();
     });
     els.updateToggle.addEventListener("click", () => {
       const open = els.updateToggle.getAttribute("aria-expanded") !== "true";
@@ -991,19 +2974,114 @@
     els.run.addEventListener("click", () => { handleRunButton().catch(() => {}); });
     els.add.addEventListener("click", () => { bulkAdd().catch(() => {}); });
     els.pause.addEventListener("click", togglePause);
+    const dmdcBtn = panel.querySelector("#ttt-module-dmdc");
+    if (dmdcBtn) dmdcBtn.addEventListener("click", () => {
+      navigateToFeature("dmdc").catch(() => {});
+    });
+    if (els.dmdcCheckAll) els.dmdcCheckAll.addEventListener("change", () => {
+      state.dmdcSelected = els.dmdcCheckAll.checked
+        ? new Set(state.dmdcRows.map((r) => r.key)) : new Set();
+      saveDmdcSession(); renderDmdc();
+    });
+    if (els.dmdcList) els.dmdcList.addEventListener("change", (e) => {
+      const box = e.target.closest("[data-dmdc-select]");
+      if (!box) return;
+      if (box.checked) state.dmdcSelected.add(box.dataset.dmdcSelect);
+      else state.dmdcSelected.delete(box.dataset.dmdcSelect);
+      saveDmdcSession(); renderDmdc();
+    });
+    if (els.dmdcList) els.dmdcList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-dmdc-preview]");
+      if (btn) fillDmdcFormPreview(btn.dataset.dmdcPreview);
+    });
+    if (els.dmdcAddOne) els.dmdcAddOne.addEventListener("click", () => {
+      const row = state.dmdcRows.find(
+        (r) => r.key === state.dmdcPreviewKey);
+      if (row) runDmdcBulk([row], true).catch(() => {});
+    });
+    if (els.dmdcStart) els.dmdcStart.addEventListener("click",
+      () => { runDmdcBulk().catch(() => {}); });
+    if (els.dmdcPause) els.dmdcPause.addEventListener("click", () => {
+      state.dmdcPaused = !state.dmdcPaused;
+      els.dmdcPause.innerHTML = (state.dmdcPaused ? ICONS.play : ICONS.pause) +
+        "<span>" + (state.dmdcPaused ? "Tiếp tục" : "Tạm dừng") + "</span>";
+      els.dmdcPause.setAttribute("aria-pressed",
+        state.dmdcPaused ? "true" : "false");
+      if (els.dmdcProgress && state.dmdcRunning) {
+        els.dmdcProgress.textContent = (state.dmdcPaused
+          ? "Tạm dừng — " : "") + runProgressText(state.runs.dmdc);
+      }
+      renderChrome(); schedulePanelSnapshot();
+    });
+    if (els.dmdcStop) els.dmdcStop.addEventListener("click", () => {
+      state.dmdcStopped = true; state.dmdcPaused = false;
+    });
+    const ngoaidmBtn = panel.querySelector("#ttt-module-ngoaidm");
+    if (ngoaidmBtn) ngoaidmBtn.addEventListener("click", () => {
+      navigateToFeature("ngoaidm").catch(() => {});
+    });
+    const ngoaidmTemplateBtn = panel.querySelector("#ttt-ngoaidm-template");
+    if (ngoaidmTemplateBtn) {
+      ngoaidmTemplateBtn.addEventListener("click", () => {
+        downloadBinaryFile(
+          "His-L3-file-mau-duoc-vat-tu-ngoai-dm-bhyt.xlsx",
+          ngoaidmTemplateXlsx(),
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        if (els.ngoaidmMessage) els.ngoaidmMessage.textContent =
+          "Đã xuất file mẫu Excel 3 sheet: sheet DM import để điền " +
+          "(cột bắt buộc ghi * (bắt buộc)), sheet Loại vật tư và " +
+          "sheet Là thuốc để chọn giá trị. Xóa dòng VÍ DỤ, điền rồi import lại.";
+        schedulePanelSnapshot();
+      });
+    }
+    if (els.ngoaidmCheckAll) {
+      els.ngoaidmCheckAll.addEventListener("change", () => {
+        state.ngoaidmSelected = els.ngoaidmCheckAll.checked
+          ? new Set(state.ngoaidmRows
+            .filter((r) => !r.errors || !r.errors.length)
+            .map((r) => r.key))
+          : new Set();
+        saveNgoaidmSession(); renderNgoaidm();
+      });
+    }
+    if (els.ngoaidmList) els.ngoaidmList.addEventListener("change", (e) => {
+      const box = e.target.closest("[data-ngoaidm-select]");
+      if (!box) return;
+      if (box.checked) state.ngoaidmSelected.add(box.dataset.ngoaidmSelect);
+      else state.ngoaidmSelected.delete(box.dataset.ngoaidmSelect);
+      saveNgoaidmSession(); renderNgoaidm();
+    });
+    if (els.ngoaidmList) els.ngoaidmList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ngoaidm-preview]");
+      if (btn) fillNgoaidmFormPreview(btn.dataset.ngoaidmPreview);
+    });
+    if (els.ngoaidmStart) els.ngoaidmStart.addEventListener("click",
+      () => runNgoaidmBulk());
+    if (els.ngoaidmPause) els.ngoaidmPause.addEventListener("click", () => {
+      state.ngoaidmPaused = !state.ngoaidmPaused;
+      els.ngoaidmPause.innerHTML =
+        (state.ngoaidmPaused ? ICONS.play : ICONS.pause) +
+        "<span>" + (state.ngoaidmPaused ? "Tiếp tục" : "Tạm dừng") + "</span>";
+      els.ngoaidmPause.setAttribute("aria-pressed",
+        state.ngoaidmPaused ? "true" : "false");
+      if (els.ngoaidmProgress && state.ngoaidmRunning) {
+        els.ngoaidmProgress.textContent = (state.ngoaidmPaused
+          ? "Tạm dừng — " : "") + runProgressText(state.runs.ngoaidm);
+      }
+      schedulePanelSnapshot();
+    });
+    if (els.ngoaidmStop) els.ngoaidmStop.addEventListener("click", () => {
+      state.ngoaidmStopped = true; state.ngoaidmPaused = false;
+    });
     els.pairCheckAll.addEventListener("change", () => {
-      // Check all áp dụng tập cặp đang hiện theo tìm kiếm; lựa chọn cũ
-      // ngoài tập hiện tại được giữ nguyên cả khi check lẫn bỏ check.
       state.selectedPairKeys = applyPairCheckAll(
         state.selectedPairKeys, state.pairFiltered,
         els.pairCheckAll.checked);
       refreshBulkPreview();
     });
     els.drugSearch.addEventListener("input", () => {
-      // Gõ thì lưới thu gọn còn cặp khớp; xóa từ khóa hiện lại tất cả.
-      // Lựa chọn đã check được giữ nguyên.
       state.pairRenderLimit = 100;
-      if (els.pairTableWrap) els.pairTableWrap.scrollTop = 0;
+      if (els.body) els.body.scrollTop = 0;
       refreshBulkPreview();
     });
     els.tbody.addEventListener("change", (e) => {
@@ -1013,10 +3091,18 @@
       else state.selectedPairKeys.delete(box.dataset.pairSelect);
       refreshBulkPreview();
     });
-    els.pairTableWrap.addEventListener("scroll", () => {
-      // Cuộn ảo từng đợt 100 dòng: lưới 4.576 cặp vẫn mượt, không dựng
-      // toàn bộ DOM một lúc và không thêm nút phân trang.
-      const wrap = els.pairTableWrap;
+    els.tbody.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pair-expand]");
+      if (!btn) return;
+      const key = btn.dataset.pairExpand;
+      state.expandedPairKey = state.expandedPairKey === key ? "" : key;
+      renderPreviewTable();
+    });
+    els.body.addEventListener("scroll", () => {
+      // Cuộn ảo từng đợt 100 dòng trên vùng cuộn duy nhất: lưới vài
+      // nghìn cặp vẫn mượt, không dựng toàn bộ DOM một lúc.
+      if (state.activeModule !== "drug") return;
+      const wrap = els.body;
       if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 240 &&
           state.pairRenderLimit < state.pairFiltered.length) {
         state.pairRenderLimit += 100;
@@ -1025,55 +3111,113 @@
     });
     const interactionBtn = panel.querySelector("#ttt-module-interaction");
     if (interactionBtn) interactionBtn.addEventListener("click", () => {
-      // Đang ở DM - Tương tác thuốc mà chưa tự Load (panel từng tắt):
-      // bấm module là tự Load DM luôn; đã Load rồi chỉ đưa focus về nút
-      // Lấy DM để tải lại khi cần, không Load lại oan.
-      if (pageKind === "interaction" && !state.drugAutoLoadStarted) {
-        autoLoadInteractionOnce().catch(() => {});
-      } else {
-        els.run.focus();
-      }
+      navigateToFeature("interaction").catch(() => {});
     });
     const staffBtn = panel.querySelector("#ttt-module-staff");
     if (staffBtn) staffBtn.addEventListener("click", () => {
-      if (state.staffLoaded) els.staffSearch.focus();
-      else els.staffLoad.focus();
+      navigateToFeature("staff").catch(() => {});
     });
     const staffOpenBtn = panel.querySelector("#ttt-module-staff-open");
-    if (staffOpenBtn) staffOpenBtn.addEventListener("click", async () => {
-      // Tự vào DM - Nhân viên bằng route chuẩn ngay trong tab hiện tại.
-      setPanelVisible(true);
-      try {
-        if (storageArea) await setStaffAutoRunAsync(storageArea);
-      } catch (_) { /* vẫn chuyển trang */ }
-      window.location.assign(routeUrl(window.location.origin, "staff"));
+    if (staffOpenBtn) staffOpenBtn.addEventListener("click", () => {
+      navigateToFeature("staff").catch(() => {});
     });
     const interactionOpenBtn =
       panel.querySelector("#ttt-module-interaction-open");
-    if (interactionOpenBtn) interactionOpenBtn.addEventListener("click", async () => {
-      // Bấm qua module Tương tác thuốc: xóa cờ quay về cũ (nếu còn) để
-      // trang đích tự Load DM một lần, không cần nhấn Lấy DM.
-      setPanelVisible(true);
-      try {
-        if (storageArea) await clearInteractionReturnAsync(storageArea);
-      } catch (_) { /* vẫn chuyển trang */ }
-      window.location.assign(routeUrl(window.location.origin, "interaction"));
+    if (interactionOpenBtn) interactionOpenBtn.addEventListener("click", () => {
+      navigateToFeature("interaction").catch(() => {});
+    });
+    const yearEndBtn = panel.querySelector("#ttt-module-yearend");
+    if (yearEndBtn) yearEndBtn.addEventListener("click", () => {
+      navigateToFeature("yearend").catch(() => {});
+    });
+    const yearEndOpenBtn = panel.querySelector("#ttt-module-yearend-open");
+    if (yearEndOpenBtn) yearEndOpenBtn.addEventListener("click", () => {
+      navigateToFeature("yearend").catch(() => {});
+    });
+    els.yearEndLoad.addEventListener("click", () => {
+      if (pageKind !== "yearend") {
+        navigateToFeature("yearend").catch(() => {}); return;
+      }
+      loadYearEnd().catch(() => {});
+    });
+    for (const field of [els.yearEndYear]) {
+      field.addEventListener("input", () => renderYearEndPreview());
+      field.addEventListener("change", () => renderYearEndPreview());
+    }
+    els.yearEndSearch.addEventListener("input", () => {
+      renderYearEndUnits();
+    });
+    els.yearEndCheckAll.addEventListener("change", () => {
+      state.yearEndSelected = applyYearEndCheckAll(
+        state.yearEndSelected, state.yearEndFiltered,
+        els.yearEndCheckAll.checked);
+      renderYearEndUnits();
+    });
+    els.yearEndUnits.addEventListener("change", (e) => {
+      const box = e.target.closest("[data-yearend-unit]");
+      if (!box) return;
+      if (box.checked) state.yearEndSelected.add(box.dataset.yearendUnit);
+      else state.yearEndSelected.delete(box.dataset.yearendUnit);
+      renderYearEndUnits();
+    });
+    els.yearEndNext.addEventListener("click", () => setYearEndStep(2));
+    els.yearEndBack.addEventListener("click", () => setYearEndStep(1));
+    els.yearEndDone.addEventListener("click", () => setYearEndStep(1));
+    els.yearEndRetry.addEventListener("click", () => {
+      // Chạy lại phần lỗi: chỉ giữ đơn vị lỗi của đợt vừa xong, về
+      // bước Xem trước; API/quy trình chạy giữ nguyên runYearEndBulk.
+      if (!state.yearEndFailedUnits.length) return;
+      state.yearEndSelected = new Set(state.yearEndFailedUnits);
+      renderYearEndUnits();
+      setYearEndStep(2);
+    });
+    els.yearEndStart.addEventListener("click", () => {
+      runYearEndFromPanel().catch(() => {});
+    });
+    els.yearEndPause.addEventListener("click", () => {
+      if (!state.yearEndRunning) return;
+      state.yearEndPaused = !state.yearEndPaused;
+      updateYearEndRunButtons();
+    });
+    els.yearEndStop.addEventListener("click", () => {
+      if (!state.yearEndRunning) return;
+      state.yearEndStopped = true;
+      state.yearEndPaused = false;
+      updateYearEndRunButtons();
     });
     if (els.interactionReload) {
       els.interactionReload.addEventListener("click", () => {
-        // icon reload cạnh nút Tương tác thuốc: bấm là reload trang HIS
-        // hiện tại, không đổi route và không tự thêm/xóa dữ liệu.
-        window.location.reload();
+        if (pageKind === "interaction") window.location.reload();
+        else navigateToFeature("interaction").catch(() => {});
       });
     }
-    els.staffLoad.addEventListener("click", () => loadStaffList({ manual: true })
-      .catch((err) => setStaffMessage(
-        err && err.message ? err.message : String(err), true)));
+    setDrugFunction(state.drugFunction);
+    els.staffLoad.addEventListener("click", () => {
+      if (pageKind !== "staff") {
+        navigateToFeature("staff").catch(() => {}); return;
+      }
+      loadStaffList({ manual: true })
+        .catch((err) => setStaffMessage(
+          err && err.message ? err.message : String(err), true));
+    });
+    panel.querySelector("#ttt-task-copy").addEventListener("click", (e) => {
+      const lines = ["His L3 - VDH Tool 0.78 — tổng kết đợt chạy",
+        els.taskStaffMeta.textContent, els.taskDrugMeta.textContent,
+        els.taskYearEndMeta.textContent].concat(state.taskHistory);
+      copyDiagnosticsText(lines.join("\n"), e.currentTarget).catch(() => {});
+    });
+    panel.querySelectorAll("[data-export-errors]").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        exportRunErrors(btn.getAttribute("data-export-errors")));
+    });
     els.drugFormCopy.addEventListener("click", () =>
       copyDrugFormDiagnostics().catch(() => {}));
     els.apiCaptureCopy.addEventListener("click", () =>
       copyApiCaptureDiagnostics().catch(() => {}));
     renderApiCaptureDiagnostics();
+    renderYearEndUnits();
+    setActiveModule(state.activeModule);
+    setYearEndStep(1);
     setupStaffDropdown();
     els.staffActive.addEventListener("change", applyStaffFilter);
     els.staffTbody.addEventListener("change", (e) => {
@@ -1082,11 +3226,10 @@
       if (box.checked) state.staffSelectedKeys.add(box.dataset.staffSelect);
       else state.staffSelectedKeys.delete(box.dataset.staffSelect);
       updateStaffSelectionUi();
-      refreshResetPreview();
+      refreshResetPreview(); saveNavState();
     });
     els.staffCheckAll.addEventListener("change", () => {
       if (els.staffCheckAll.checked) {
-        // Check all theo bộ lọc, trừ tài khoản quản trị phải tick riêng.
         state.staffSelectedKeys = checkAllStaff(
           state.staffFiltered, state.staffSelectedKeys);
       } else {
@@ -1119,13 +3262,22 @@
     // Khối phiên bản tự ẩn: chỉ hiện thông báo khi thật sự có bản mới.
     // Chưa kiểm tra được hoặc đang bản mới nhất thì ẩn hoàn toàn, không
     // hiện nút kiểm tra/tải thường trực chiếm sidepanel.
+    const railVersion = els.panel.querySelector("#ttt-rail-version");
     if (!result || result.status !== "update") {
+      if (railVersion) {
+        railVersion.textContent = "0.78";
+        railVersion.title = "His L3 - VDH Tool 0.78";
+      }
       els.updateBox.hidden = true;
       els.updateDetails.hidden = true;
       els.updateToggle.setAttribute("aria-expanded", "false");
       return;
     }
     els.updateBox.hidden = false;
+    if (railVersion) {
+      railVersion.textContent = "0.69 •";
+      railVersion.title = "Có phiên bản mới " + result.latestVersion;
+    }
     els.updateStatus.textContent = "Có phiên bản mới " + result.latestVersion;
     const notes = [
       "Bản đang dùng: " + result.currentVersion +
@@ -1181,6 +3333,7 @@
     });
     els.progressLine.textContent = text;
     els.progressLine.className = "ttt-progress-line";
+    renderChrome();
     return text;
   }
   function setMessage(text, isError) {
@@ -1217,10 +3370,11 @@
   // Tạm dừng/Tiếp tục. Trạng thái nút luôn phản ánh đúng bước đang chạy.
   function updateDrugActionButtons() {
     if (!els.run || !els.add || !els.pause) return;
-    els.run.innerHTML = ICONS.refresh + "<span>Lấy DM" +
-      (state.loadDone ? " ✓" : "") + "</span>";
+    els.run.innerHTML = (state.running
+      ? '<span class="ttt-spinner" aria-hidden="true"></span>' : ICONS.refresh);
+    els.run.title = state.loadDone ? "Lấy DM ✓ — bấm để lấy lại" : "Lấy DM";
     els.run.setAttribute("aria-label", state.loadDone
-      ? "Lấy DM thành công, bấm để lấy lại danh mục" : "Lấy DM");
+      ? "Lấy DM ✓ thành công, bấm để lấy lại danh mục" : "Lấy DM");
     els.run.disabled = state.running || state.bulkRunning;
     const plan = state.bulkPlan;
     const toAdd = plan && plan.toAdd ? plan.toAdd.length : 0;
@@ -1235,7 +3389,9 @@
     els.pause.innerHTML = (state.paused ? ICONS.play : ICONS.pause) +
       "<span>" + (state.paused ? "Tiếp tục" : "Tạm dừng") + "</span>";
     els.pause.disabled = !(state.running || state.bulkRunning);
+    els.pause.hidden = !(state.running || state.bulkRunning);
     els.pause.setAttribute("aria-pressed", state.paused ? "true" : "false");
+    renderChrome();
   }
   function togglePause() {
     if (!(state.running || state.bulkRunning)) return;
@@ -1267,6 +3423,20 @@
   // Sau reload vì nút Thêm ẩn/disabled: tiếp tục hàng chờ đã xác nhận,
   // không tự Load DM đè lựa chọn; không có hàng chờ mới tự Load DM.
   async function resumePendingAddQueueOrAutoLoad() {
+    if (pageKind === "other") {
+      refreshUnitName(12).then((name) => {
+        if (!name && els.unit) els.unit.textContent = "Chưa đọc được tên đơn vị";
+      }).catch(() => {});
+      renderYearEndUnits();
+      renderApiCaptureDiagnostics();
+      return;
+    }
+    if (pageKind === "yearend") {
+      if (state.panelVisible && !state.yearEndLoaded) {
+        return loadYearEnd();
+      }
+      return false;
+    }
     if (state.pendingAddQueue && pageKind === "interaction" &&
         state.drugPageRecognized && state.panelVisible &&
         !state.running && !state.bulkRunning) {
@@ -1504,26 +3674,50 @@
     els.tbody.innerHTML = rows.map((r) => {
       const conditional = r.muc.includes("có điều kiện");
       const key = pairRowKey(r);
-      return "<tr>" +
-        '<td class="ttt-pair-check-cell"><input type="checkbox" data-pair-select="' +
-          esc(key) + '"' +
+      const expanded = state.expandedPairKey === key;
+      const detailId = "ttt-pair-detail-" +
+        key.replace(/[^a-zA-Z0-9_-]/g, "_");
+      return '<div class="ttt-pair-row" role="listitem">' +
+        '<div class="ttt-pair-main">' +
+        '<input type="checkbox" data-pair-select="' + esc(key) + '"' +
           (state.selectedPairKeys.has(key) ? " checked" : "") +
           (state.bulkRunning ? " disabled" : "") +
           ' aria-label="Check cặp BYT ' + esc(r.sttByt) + " " +
-          esc(r.tenThuoc1) + " và " + esc(r.tenThuoc2) + '"></td>' +
-        "<td>" + esc(r.sttByt) + "</td>" +
-        "<td><b>" + esc(r.tenThuoc1) + "</b><br><span class='ttt-sub'>Mã VT " +
-          esc(r.maVt1) + " · " + esc(r.hoatChat1) +
-          (r.loaiThuoc1 ? " · " + esc(r.loaiThuoc1) : "") + "</span></td>" +
-        "<td><b>" + esc(r.tenThuoc2) + "</b><br><span class='ttt-sub'>Mã VT " +
-          esc(r.maVt2) + " · " + esc(r.hoatChat2) +
-          (r.loaiThuoc2 ? " · " + esc(r.loaiThuoc2) : "") + "</span></td>" +
-        "<td><span class='ttt-badge " +
-          (conditional ? "ttt-badge-yellow" : "ttt-badge-red") + "'>" +
-          esc(conditional ? "Có điều kiện" : "Chống chỉ định") +
-          "</span></td></tr>";
+          esc(r.tenThuoc1) + " và " + esc(r.tenThuoc2) + '">' +
+        '<span class="ttt-badge ' +
+          (conditional ? "ttt-badge-yellow" : "ttt-badge-red") +
+          '" title="' + esc(r.muc) + '">' +
+          (conditional ? "CĐK" : "CCĐ") + "</span>" +
+        '<div class="ttt-pair-text">' +
+          '<div class="ttt-pair-names">' + esc(r.tenThuoc1) + " ↔ " +
+            esc(r.tenThuoc2) + "</div>" +
+          '<div class="ttt-pair-meta">Mã VT ' + esc(r.maVt1) + " ↔ " +
+            esc(r.maVt2) + " · BYT " + esc(r.sttByt) + "</div>" +
+        "</div>" +
+        '<button type="button" class="ttt-pair-expand" data-pair-expand="' +
+          esc(key) + '" aria-expanded="' + (expanded ? "true" : "false") +
+          '" aria-controls="' + detailId + '" aria-label="Chi tiết cặp BYT ' +
+          esc(r.sttByt) + '" title="Chi tiết cặp">' + ICONS.chevron +
+          "</button>" +
+        "</div>" +
+        (expanded
+          ? '<div class="ttt-pair-detail" id="' + detailId + '">' +
+            "<div><b>Mức:</b> " + esc(r.muc) + " · BYT " + esc(r.sttByt) + "</div>" +
+            "<div><b>Hoạt chất:</b> " + esc(r.hoatChat1) + " ↔ " +
+              esc(r.hoatChat2) + "</div>" +
+            ((r.loaiThuoc1 || r.loaiThuoc2)
+              ? "<div><b>Loại thuốc:</b> " + esc(r.loaiThuoc1 || "—") +
+                " ↔ " + esc(r.loaiThuoc2 || "—") + "</div>" : "") +
+            (r.coChe ? "<div><b>Cơ chế:</b> " + esc(r.coChe) + "</div>" : "") +
+            (r.hauQua ? "<div><b>Hậu quả:</b> " + esc(r.hauQua) + "</div>" : "") +
+            (r.xuTri ? "<div><b>Xử trí:</b> " + esc(r.xuTri) + "</div>" : "") +
+            (r.tacDung ? "<div><b>Tác dụng sẽ ghi:</b> " +
+              esc(r.tacDung) + "</div>" : "") +
+            "</div>"
+          : "") +
+        "</div>";
     }).join("") ||
-      "<tr><td colspan='5'>Không có cặp nào khớp từ khóa.</td></tr>";
+      '<div class="ttt-empty">Không có cặp nào khớp từ khóa. Xóa từ khóa để hiện lại tất cả cặp.</div>';
     const chosenCount = selectedGroupRows().length;
     els.pageInfo.textContent =
       "Đã chọn " + chosenCount.toLocaleString("vi-VN") + "/" +
@@ -1531,6 +3725,7 @@
       rows.length.toLocaleString("vi-VN") + "/" +
       state.pairFiltered.length.toLocaleString("vi-VN") + " cặp";
     updatePairCheckAll();
+    renderChrome();
   }
 
   // ---------- Thao tác trên form DM - Tương tác thuốc ----------
@@ -2388,7 +4583,7 @@
     const line = document.createElement("div");
     line.textContent = text;
     els.bulkLog.appendChild(line);
-    els.bulkLog.scrollTop = els.bulkLog.scrollHeight;
+    renderChrome();
   }
   // Hộp trùng cặp HIS thật 0.50 có thể là div thường, không mang
   // role dialog/.ui-dialog: tìm nút Đồng ý đang hiện rồi leo lên tổ tiên
@@ -2860,6 +5055,9 @@
     state.bulkRunning = true;
     state.paused = false;
     state.drugPhase = "adding";
+    startRun("interaction", totalAll);
+    updateRun("interaction",
+      { success: baseSuccess, failed: baseFailed });
     state.addTotal = totalAll;
     state.addSuccess = baseSuccess;
     state.addFailed = baseFailed;
@@ -2910,6 +5108,9 @@
       isPaused: () => state.paused,
       onPause: () => renderDrugProgress(),
       onSuccess: async (row, ok, total, failed) => {
+        updateRun("interaction", { success: baseSuccess + ok,
+          failed: baseFailed + (failed || 0),
+          current: row.tenThuoc1 + " ↔ " + row.tenThuoc2 });
         state.addSucceededKeys.add(pairRowKey(row));
         state.addSuccess = baseSuccess + ok;
         state.addFailed = baseFailed + (failed || 0);
@@ -2919,6 +5120,15 @@
         await setWorkflow("add");
       },
       onError: async (row, message, ok, total, failed, fatal) => {
+        recordRunError("interaction", {
+          item: "BYT " + row.sttByt,
+          code: row.maVt1 + " ↔ " + row.maVt2,
+          name: row.tenThuoc1 + " ↔ " + row.tenThuoc2,
+          reason: message,
+          detail: (row.hoatChat1 || "") + " ↔ " + (row.hoatChat2 || "") +
+            (fatal ? " · Đã dừng cả đợt" : "") });
+        updateRun("interaction", { success: baseSuccess + ok,
+          failed: baseFailed + (failed || 1) });
         state.addFailedKeys.add(pairRowKey(row));
         state.addSuccess = baseSuccess + ok;
         state.addFailed = baseFailed + (failed || 1);
@@ -2934,6 +5144,19 @@
     });
     state.bulkRunning = false;
     state.paused = false;
+    if (result.stopped) {
+      const doneKeys = new Set([...state.addSucceededKeys,
+        ...state.addFailedKeys]);
+      rows.filter((r) => !doneKeys.has(pairRowKey(r)))
+        .forEach((row) => recordRunError("interaction", {
+          item: "BYT " + row.sttByt,
+          code: row.maVt1 + " ↔ " + row.maVt2,
+          name: row.tenThuoc1 + " ↔ " + row.tenThuoc2,
+          reason: "Chưa chạy do dừng đợt" }));
+    }
+    finishRun("interaction", { success: baseSuccess + result.ok,
+      failed: baseFailed + (result.failed || 0),
+      stopped: !!result.stopped, current: "" });
     state.addSuccess = baseSuccess + result.ok;
     state.addFailed = baseFailed + (result.failed || 0);
     state.addTotal = totalAll;
@@ -2949,6 +5172,8 @@
     renderPreviewTable();
     renderDrugProgress();
     updateDrugActionButtons();
+    pushTaskHistory("Dược: thành công " + state.addSuccess + ", lỗi " +
+      state.addFailed + "/" + state.addTotal + " cặp.");
   }
 
   // ---------- Nhân viên: load danh sách và reset mật khẩu ----------
@@ -2959,14 +5184,43 @@
   }
 
 
-  // Khung Bắt API cố định cuối panel, luôn hiện mặc định. Hook MAIN
+  // Bắt API trong drawer (tab Bắt API). Hook MAIN
   // world tự bắt nền mọi request cùng origin khi thao tác Nhân viên/
   // Dược; mỗi capture mới tự cập nhật khung, không cần bấm nút riêng.
   function renderApiCaptureDiagnostics() {
-    state.apiDiagnosticsText = apiCaptureDiagnosticsText(state.gridCaptures);
+    const query = normText(state.apiFilter || "");
+    const endpointOf = (c) => {
+      try { return new URL(c.url, window.location.href).pathname; }
+      catch (_) { return String(c.url || ""); }
+    };
+    const filtered = (state.gridCaptures || []).filter((c) => {
+      if (!query) return true;
+      return normText([c.method || "GET", c.status || "",
+        endpointOf(c)].join(" ")).includes(query);
+    });
+    state.apiDiagnosticsText = apiCaptureDiagnosticsText(filtered);
     if (!els.apiCaptureDiagnostics) return;
     els.apiCaptureDiagnostics.textContent = state.apiDiagnosticsText;
     if (els.apiCaptureFrame) els.apiCaptureFrame.hidden = false;
+    if (els.apiCount) {
+      const errs = filtered.filter((c) =>
+        !c.status || c.status >= 400).length;
+      els.apiCount.textContent = filtered.length + "/" +
+        (state.gridCaptures || []).length + " request" +
+        (errs ? " · " + errs + " lỗi" : "");
+    }
+    if (els.apiList) {
+      els.apiList.innerHTML = filtered.slice(-12).reverse().map((c) => {
+        const status = c.status || 0;
+        const ok = status >= 200 && status < 400;
+        return '<div class="ttt-api-row"><span class="ttt-api-status ' +
+          (ok ? "ttt-api-status-ok" : "ttt-api-status-err") + '">' +
+          esc(status || "ERR") + '</span><span>' +
+          esc(c.method || "GET") + '</span><span class="ttt-api-endpoint">' +
+          esc(endpointOf(c)) + "</span></div>";
+      }).join("") ||
+        '<div class="ttt-empty">Chưa có request nào khớp. Thao tác trên HIS, request tự hiện tại đây.</div>';
+    }
     if (els.apiCaptureCopy) {
       els.apiCaptureCopy.disabled = !state.apiDiagnosticsText;
       if (!els.apiCaptureCopy.dataset.copied) {
@@ -2979,10 +5233,10 @@
     if (!text) return;
     let copied = false;
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
+      // Clipboard ở trang sidepanel (có focus), content chỉ gửi text.
+      await chrome.runtime.sendMessage(
+        { type: SIDEPANEL_COPY_TYPE, text });
+      copied = true;
     } catch (_) { copied = false; }
     if (!copied) {
       const area = document.createElement("textarea");
@@ -3595,8 +5849,8 @@
     state.staffLoading = true;
     state.staffCancel = false;
     els.staffLoad.disabled = true;
-    els.staffLoad.innerHTML = ICONS.refresh +
-      "<span>Đang tải danh sách nhân viên…</span>";
+    els.staffLoad.innerHTML =
+      '<span class="ttt-spinner" aria-hidden="true"></span>';
     setStaffMessage(manual
       ? "Đang tải lại danh sách nhân viên…"
       : "Đang tự tải danh sách nhân viên…");
@@ -3730,8 +5984,7 @@
     } finally {
       state.staffLoading = false;
       els.staffLoad.disabled = false;
-      els.staffLoad.innerHTML = ICONS.refresh +
-        "<span>Tải lại danh sách nhân viên</span>";
+      els.staffLoad.innerHTML = ICONS.refresh;
     }
   }
 
@@ -3783,6 +6036,7 @@
       checkableSelected < checkable.length;
     els.staffCheckAll.disabled = !checkable.length || state.staffRunning;
     els.staffUncheckAll.disabled = !selectedTotal || state.staffRunning;
+    renderChrome();
   }
 
   function renderStaffTable() {
@@ -3844,7 +6098,7 @@
     const line = document.createElement("div");
     line.textContent = text;
     els.staffLog.appendChild(line);
-    els.staffLog.scrollTop = els.staffLog.scrollHeight;
+    renderChrome();
   }
 
   function visibleStaffDialog() {
@@ -4204,6 +6458,10 @@
     }
     state.staffRunning = true;
     state.staffCancel = false;
+    state.staffFailed = 0;
+    startRun("staff", rows.length);
+    state.staffTaskText = runProgressText(state.runs.staff);
+    renderChrome();
     els.staffStop.hidden = false;
     els.staffStart.disabled = true;
     els.staffLoad.disabled = true;
@@ -4223,20 +6481,37 @@
           const methodNote = result.method
             ? " Cách khớp: " + result.method + "." : "";
           if (result.noFeedback) {
+            state.staffFailed++;
+            recordRunError("staff", { item: employee.username,
+              code: employee.username, name: employee.name,
+              reason: "HIS không báo kết quả, kiểm tra tài khoản này trước khi reset tiếp" });
+            updateRun("staff", { success: ok, failed: state.staffFailed });
             staffLogLine(staffResetErrorLogLine(employee,
               "HIS không báo kết quả, kiểm tra tài khoản này trước khi reset tiếp", false));
             staffStopBatch = true;
             break;
           }
           ok++;
+          updateRun("staff", { success: ok, failed: state.staffFailed,
+            current: employee.username + " — " + employee.name });
           state.staffSelectedKeys.delete(employee.key);
           staffLogLine(staffResetSuccessLogLine(employee));
         } catch (e) {
           const msg = e && e.message ? e.message : String(e);
           if (e && e.skip) {
+            state.staffFailed++;
+            recordRunError("staff", { item: employee.username,
+              code: employee.username, name: employee.name,
+              reason: msg, detail: "Bỏ qua người này" });
+            updateRun("staff", { success: ok, failed: state.staffFailed });
             staffLogLine(staffResetErrorLogLine(employee, msg, true));
             continue;
           }
+          state.staffFailed++;
+          recordRunError("staff", { item: employee.username,
+            code: employee.username, name: employee.name, reason: msg,
+            detail: "Đã dừng đợt" });
+          updateRun("staff", { success: ok, failed: state.staffFailed });
           staffLogLine(staffResetErrorLogLine(employee, msg, false));
           staffStopBatch = true;
           break;
@@ -4255,8 +6530,18 @@
           }
         }
       }
-      setStaffMessage("Reset xong: " + ok + "/" + rows.length +
-        " người. Xem nhật ký từng người trong panel.");
+      rows.slice(ok + state.staffFailed).forEach((employee) =>
+        recordRunError("staff", { item: employee.username,
+          code: employee.username, name: employee.name,
+          reason: "Chưa chạy do dừng đợt" }));
+      finishRun("staff", { success: ok, failed: state.staffFailed,
+        stopped: state.staffCancel ||
+          ok + state.staffFailed < rows.length, current: "" });
+      state.staffTaskText = runProgressText(state.runs.staff);
+      pushTaskHistory("Nhân viên: reset xong " + ok + "/" + rows.length +
+        " người, lỗi/bỏ qua " + state.staffFailed + ".");
+      setStaffMessage(runProgressText(state.runs.staff) +
+        ". Xem nhật ký từng người trong Nhiệm vụ, xuất file lỗi nếu có.");
     } finally {
       state.staffRunning = false;
       els.staffStop.hidden = true;
@@ -4266,19 +6551,408 @@
     }
   }
 
+  // ---------- Cuối năm: Tạo quyển số giấy nghỉ ốm hàng loạt ----------
+  // API thật từ HAR (API-QUYEN-GIAY-NGHI-OM.md +
+  // API-THIET-LAP-DON-VI.md): thaydoidonvi, ds_quyenbienlai_
+  // giaynghiom_all, capnhat/themquyenbienlai_giaynghiom,
+  // danhsachthamsodonvi, suathamsodonvi. Chạy ngầm API, không thao
+  // tác form HIS. Mọi request addon gọi đều ghi
+  // vào ngăn Bắt API trong drawer (endpoint/method/trường/số dòng, che
+  // giá trị query) như Nhân viên/Dược.
+  function yearEndFetch(url) {
+    const controller = typeof AbortController !== "undefined"
+      ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), 15000) : null;
+    return fetch(url, {
+      method: "GET", credentials: "include",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      signal: controller ? controller.signal : undefined,
+    }).then(async (response) => {
+      if (timer) clearTimeout(timer);
+      const text = await response.text();
+      state.gridCaptures.push({
+        url, method: "GET", body: "", contentType: "",
+        status: response.status, responseText: text.slice(0, 4000000),
+        at: Date.now(),
+      });
+      if (state.gridCaptures.length > 40) state.gridCaptures.shift();
+      renderApiCaptureDiagnostics();
+      return {
+        ok: response.ok, status: response.status,
+        text: async () => text,
+      };
+    }).catch((e) => {
+      if (timer) clearTimeout(timer);
+      const timedOut = e && e.name === "AbortError";
+      state.gridCaptures.push({
+        url, method: "GET", body: "", contentType: "",
+        status: 0, responseText: timedOut
+          ? "TIMEOUT quá 15 giây không phản hồi"
+          : "Lỗi gọi API: " + (e && e.message ? e.message : String(e)),
+        at: Date.now(),
+      });
+      if (state.gridCaptures.length > 40) state.gridCaptures.shift();
+      renderApiCaptureDiagnostics();
+      throw new Error(timedOut
+        ? "quá 15 giây không phản hồi (timeout)"
+        : (e && e.message ? e.message : String(e)));
+    });
+  }
+  function setYearEndMessage(text, isError) {
+    if (!els.yearEndMessage) return;
+    els.yearEndMessage.textContent = text || "";
+    els.yearEndMessage.className = "ttt-message" +
+      (isError ? " ttt-error" : "");
+  }
+  function yearEndLogLine(text, meta) {
+    const isError = (meta && meta.kind === "error") ||
+      /^\[\d+\] \[.*\] — Lỗi:/.test(String(text || ""));
+    if (els.yearEndLog) {
+      const line = document.createElement("div");
+      if (isError) line.className = "ttt-log-error";
+      line.textContent = text;
+      els.yearEndLog.appendChild(line);
+    }
+    // 0.61: lỗi giữ riêng ngay dưới thanh tiến trình, không bị
+    // nhật ký từng bước cuộn mất/ghi đè suốt đợt chạy.
+    if (isError && els.yearEndErrors) {
+      const err = document.createElement("div");
+      err.className = "ttt-yearend-error-line";
+      err.textContent = text;
+      els.yearEndErrors.appendChild(err);
+    }
+  }
+  function yearEndUnits() {
+    if (typeof YEAR_END_UNITS !== "undefined" &&
+        Array.isArray(YEAR_END_UNITS)) return YEAR_END_UNITS;
+    return Array.isArray(globalThis.YEAR_END_UNITS)
+      ? globalThis.YEAR_END_UNITS : [];
+  }
+  function yearEndTemplateInput() {
+    return {
+      targetYear: els.yearEndYear ? els.yearEndYear.value : "",
+      // Số cố định ngầm 6/1/999999/1, panel không có ô nhập.
+      soChuSoSau: "6", soBatDau: "1", soKetThuc: "999999",
+      soHienTai: "1",
+    };
+  }
+  // Danh sách 95 đơn vị: khung chỉ hiện đúng 5 hàng, thanh cuộn
+  // riêng trong khung (panel.css); check lẻ từng đơn vị,
+  // Check all theo tập đang hiện (indeterminate khi chọn một phần),
+  // hiện đã chọn x/95.
+  function renderYearEndUnits() {
+    if (!els.yearEndUnits) return;
+    const units = yearEndUnits();
+    state.yearEndFiltered = filterYearEndUnits(
+      units, els.yearEndSearch ? els.yearEndSearch.value : "");
+    els.yearEndUnits.innerHTML = state.yearEndFiltered.map((u) =>
+      '<label class="ttt-yearend-unit" title="' +
+        esc(u.ma) + " — " + esc(u.ten) + '">' +
+        '<input type="checkbox" data-yearend-unit="' + esc(u.ma) + '"' +
+          (state.yearEndSelected.has(u.ma) ? " checked" : "") +
+          (state.yearEndRunning ? " disabled" : "") +
+          ' aria-label="Chọn đơn vị ' + esc(u.ma) + " " + esc(u.ten) + '">' +
+        "<span><strong>" + esc(u.ma) + "</strong> — " + esc(u.ten) +
+        "</span></label>").join("") ||
+      '<div class="ttt-yearend-empty">Không có đơn vị khớp từ khóa.</div>';
+    const checkState = yearEndCheckAllState(
+      state.yearEndSelected, state.yearEndFiltered);
+    els.yearEndCheckAll.checked = checkState.checked;
+    els.yearEndCheckAll.indeterminate = checkState.indeterminate;
+    els.yearEndCheckAll.disabled = state.yearEndRunning ||
+      !state.yearEndFiltered.length;
+    els.yearEndSelectedInfo.textContent = "Đã chọn " +
+      state.yearEndSelected.size + "/" + units.length;
+    renderYearEndPreview();
+    renderChrome();
+  }
+  // Xem trước: mẫu quyển + ví dụ áp cho đơn vị đã chọn đầu tiên (chưa
+  // chọn thì ví dụ mã mẫu ghi rõ), ô nhập sai báo rõ từng ô.
+  function renderYearEndPreview() {
+    if (!els.yearEndPreview) return null;
+    const units = yearEndUnits();
+    const selected = selectedYearEndUnits(units, state.yearEndSelected);
+    const validation = validateYearEndTemplate(yearEndTemplateInput());
+    const lines = [];
+    if (!validation.ok) {
+      if (els.yearEndAuto) els.yearEndAuto.textContent = "";
+      lines.push("Chưa chạy được:");
+      for (const e of validation.errors) lines.push("- " + e.message);
+    } else {
+      const t = validation.value;
+      const example = selected[0] || null;
+      const exampleMa = example ? example.ma : state.yearEndOriginUnit;
+      const applied = applyYearEndTemplate(t, exampleMa, t.targetYear);
+      if (els.yearEndAuto) {
+        els.yearEndAuto.textContent = "Quyển " + applied.tenQuyen +
+          " — Ký hiệu " + applied.kyHieu;
+      }
+      lines.push("Sẽ chạy " + selected.length + "/" + units.length +
+        " đơn vị, năm đích " + t.targetYear + ".");
+      lines.push((example
+        ? "Ví dụ " + example.ma + " — " + example.ten + ": "
+        : "Ví dụ đơn vị gốc " + (exampleMa || "(chưa đọc được)") + ": ") +
+        applied.tenQuyen + " · " + applied.kyHieu + " · " +
+        applied.soChuSoSau + " chữ số đuôi · " + applied.soBatDau +
+        "–" + applied.soKetThuc + " · số hiện tại " +
+        applied.soHienTai + " · tham số 86237/869994 = " +
+        yearEndParamValue(exampleMa, t.targetYear) + ".");
+      if (!state.yearEndLoaded) {
+        lines.push("Chưa đọc được đơn vị gốc: chưa chạy được, " +
+          "bấm Tải lại sau khi Thiết lập sang đơn vị đã có quyển.");
+      } else {
+        lines.push("Đơn vị gốc " + state.yearEndOriginUnit +
+          " sẽ được khôi phục sau khi chạy.");
+      }
+    }
+    els.yearEndPreview.textContent = lines.join("\n");
+    els.yearEndStart.disabled = !validation.ok || !selected.length ||
+      !state.yearEndLoaded || state.yearEndRunning ||
+      state.yearEndLoading;
+    els.yearEndStart.innerHTML = ICONS.book +
+      "<span>Tạo quyển hàng loạt" +
+      (selected.length ? " (" + selected.length + " đơn vị)" : "") +
+      "</span>";
+    return validation;
+  }
+  function updateYearEndRunButtons() {
+    if (!els.yearEndPause || !els.yearEndStop) return;
+    els.yearEndPause.hidden = !state.yearEndRunning;
+    els.yearEndStop.hidden = !state.yearEndRunning;
+    els.yearEndPause.innerHTML = (state.yearEndPaused
+      ? ICONS.play : ICONS.pause) + "<span>" +
+      (state.yearEndPaused ? "Tiếp tục" : "Tạm dừng") + "</span>";
+    els.yearEndPause.setAttribute("aria-pressed",
+      state.yearEndPaused ? "true" : "false");
+    els.yearEndPause.disabled = state.yearEndStopped;
+    els.yearEndStop.disabled = state.yearEndStopped;
+    els.yearEndStop.innerHTML = ICONS.stop + "<span>" +
+      (state.yearEndStopped ? "Đang dừng…" : "Dừng") + "</span>";
+    if (els.yearEndDone) {
+      els.yearEndDone.hidden = state.yearEndStep !== 3 ||
+        state.yearEndRunning;
+    }
+    if (els.yearEndRetry) {
+      els.yearEndRetry.hidden = state.yearEndStep !== 3 ||
+        state.yearEndRunning || !state.yearEndFailedUnits.length;
+    }
+    renderChrome();
+  }
+  // Đọc đơn vị gốc từ DVTT danh sách quyển của phiên hiện tại. Không
+  // đọc được thì báo rõ và chặn chạy: không đổi đơn vị mù vì không
+  // biết đường khôi phục sau hàng loạt.
+  async function loadYearEnd() {
+    if (state.yearEndLoading ||
+        state.yearEndRunning) return false;
+    state.yearEndLoading = true;
+    els.yearEndStart.disabled = true;
+    els.yearEndLoad.disabled = true;
+    els.yearEndLoad.innerHTML =
+      '<span class="ttt-spinner" aria-hidden="true"></span>';
+    setYearEndMessage("Đang tự tải danh sách quyển của đơn vị gốc…");
+    try {
+      const books = await Promise.race([
+        loadYearEndBooks(yearEndFetch, window.location.origin),
+        sleep(20000).then(() => { throw new Error(
+          "Tải danh sách quyển đơn vị gốc quá 20 giây không xong " +
+          "(timeout). Bấm Tải lại; nếu vẫn lỗi, chụp khung Bắt API."); }),
+      ]);
+      const originUnit = yearEndUnitCode(books);
+      const dvtts = Array.from(new Set(
+        books.map((b) => b.dvtt).filter(Boolean)));
+      if (!originUnit || dvtts.length > 1) {
+        state.yearEndLoaded = false;
+        state.yearEndOriginUnit = "";
+        state.yearEndBooks = books;
+        setYearEndMessage("Chưa đọc được đơn vị gốc từ DVTT danh sách " +
+          "quyển của phiên hiện tại nên chưa chạy hàng loạt (không " +
+          "đổi đơn vị mù vì không biết đường khôi phục). Hãy Thiết " +
+          "lập sang một đơn vị đã có quyển, bấm Tải lại rồi chạy.",
+          true);
+        renderYearEndUnits();
+        return false;
+      }
+      state.yearEndBooks = books;
+      state.yearEndOriginUnit = originUnit;
+      state.yearEndLoaded = true;
+      const originName = (yearEndUnits()
+        .find((u) => u.ma === originUnit) || {}).ten;
+      setYearEndMessage("Đơn vị gốc: " + originUnit +
+        (originName ? " — " + originName : "") + " (" + books.length +
+        " quyển). Check chọn đơn vị rồi bấm Tạo quyển hàng loạt.");
+      renderYearEndUnits();
+      return true;
+    } catch (e) {
+      state.yearEndLoaded = false;
+      state.yearEndOriginUnit = "";
+      setYearEndMessage(e && e.message ? e.message : String(e), true);
+      renderYearEndUnits();
+      return false;
+    } finally {
+      state.yearEndLoading = false;
+      els.yearEndLoad.disabled = false;
+      els.yearEndLoad.innerHTML = ICONS.refresh;
+      renderYearEndPreview();
+      renderChrome();
+    }
+  }
+  async function runYearEndFromPanel() {
+    if (state.yearEndRunning) return;
+    const validation = renderYearEndPreview();
+    const selected = selectedYearEndUnits(
+      yearEndUnits(), state.yearEndSelected);
+    if (!validation || !validation.ok || !selected.length ||
+        !state.yearEndLoaded) return;
+    const t = validation.value;
+    const scope = "Tạo quyển số giấy nghỉ ốm hàng loạt cho " +
+      selected.length + " đơn vị, năm đích " + t.targetYear + "?\n" +
+      els.yearEndPreview.textContent;
+    if (!window.confirm(scope)) {
+      setYearEndMessage("Đã hủy, chưa thay đổi quyển/tham số nào.");
+      return;
+    }
+    state.yearEndRunning = true;
+    state.yearEndPaused = false;
+    state.yearEndStopped = false;
+    startRun("yearend", selected.length);
+    state.yearEndFailedUnits = [];
+    state.yearEndLastResult = null;
+    renderYearEndSummary(null);
+    setYearEndStep(3);
+    els.yearEndStart.disabled = true;
+    els.yearEndLoad.disabled = true;
+    els.yearEndLog.textContent = "";
+    if (els.yearEndErrors) els.yearEndErrors.textContent = "";
+    els.yearEndProgress.textContent = yearEndBulkProgressText(
+      { success: 0, already: 0, failed: 0, total: selected.length });
+    updateYearEndRunButtons();
+    renderYearEndUnits();
+    yearEndLogLine("Bắt đầu tạo quyển hàng loạt " + selected.length +
+      " đơn vị, năm đích " + t.targetYear + "…");
+    setYearEndMessage("Đang chạy " + selected.length +
+      " đơn vị, xem nhật ký bên dưới…");
+    try {
+      const result = await runYearEndBulk({
+        fetchFn: yearEndFetch, origin: window.location.origin,
+        units: selected, targetYear: t.targetYear, template: t,
+        today: yearEndTodayText(), log: yearEndLogLine,
+        isPaused: () => state.yearEndPaused,
+        isStopped: () => state.yearEndStopped,
+        onProgress: (counts) => {
+          updateRun("yearend", { success: counts.success || 0,
+            already: counts.already || 0, failed: counts.failed || 0,
+            current: counts.current
+              ? counts.current.ma + " — " + counts.current.ten : "" });
+          els.yearEndProgress.textContent =
+            yearEndBulkProgressText(counts);
+        },
+      });
+      state.yearEndLastResult = result;
+      (result.results || []).filter((r) => r.status === "error")
+        .forEach((r) => recordRunError("yearend", {
+          item: r.ma, code: r.ma, name: r.ten,
+          reason: r.reason || r.detail || "Không rõ lý do" }));
+      selected.slice((result.results || []).length)
+        .forEach((u) => recordRunError("yearend", {
+          item: u.ma, code: u.ma, name: u.ten,
+          reason: "Chưa chạy do dừng đợt" }));
+      if (result.restoreError) {
+        recordRunError("yearend", { item: result.originUnit,
+          code: result.originUnit, name: "Khôi phục đơn vị gốc",
+          reason: result.restoreError });
+      }
+      finishRun("yearend", { success: result.success,
+        already: result.already, failed: result.failed,
+        stopped: !!result.stopped, current: "" });
+      state.yearEndFailedUnits = (result.results || [])
+        .filter((r) => r.status === "error").map((r) => r.ma);
+      renderYearEndSummary(result);
+      pushTaskHistory("Cuối năm " + t.targetYear + ": thành công " +
+        result.success + ", đã có " + result.already + ", lỗi " +
+        result.failed + "/" + result.total + " đơn vị.");
+      const summary = "Xong: " + yearEndBulkProgressText(result) +
+        (result.remaining
+          ? ", còn " + result.remaining + " đơn vị chưa chạy" : "") +
+        ".";
+      state.yearEndRunning = false;
+      updateYearEndRunButtons();
+      if (result.restoreError) {
+        state.yearEndLoaded = false;
+        setYearEndMessage(summary + " Lỗi khôi phục đơn vị gốc " +
+          result.originUnit + ": " + result.restoreError +
+          " — hãy Thiết lập thủ công về " + result.originUnit +
+          " rồi bấm Tải lại.", true);
+      } else {
+        await loadYearEnd().catch(() => {});
+        setYearEndMessage(summary + " Đã khôi phục đơn vị gốc " +
+          result.originUnit + ".", result.failed > 0);
+      }
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      recordRunError("yearend", { item: "Toàn đợt", code: "",
+        name: "Tạo quyển hàng loạt", reason: msg });
+      finishRun("yearend", { stopped: state.yearEndStopped,
+        current: "" });
+      yearEndLogLine("Lỗi: " + msg);
+      setYearEndMessage(msg, true);
+      state.yearEndRunning = false;
+      updateYearEndRunButtons();
+      await loadYearEnd().catch(() => {});
+      setYearEndMessage(msg, true);
+    } finally {
+      state.yearEndRunning = false;
+      state.yearEndPaused = false;
+      els.yearEndLoad.disabled = false;
+      updateYearEndRunButtons();
+      renderYearEndUnits();
+      setYearEndStep(state.yearEndStep);
+    }
+  }
+
   // ---------- Khởi động ----------
   async function init() {
-    if (!state.panelVisibilityTouched && typeof chrome !== "undefined" &&
-        chrome.storage && chrome.storage.local) {
-      try {
-        const saved = await chrome.storage.local.get(PANEL_HIDDEN_KEY);
-        if (!state.panelVisibilityTouched) {
-          state.panelVisible = panelVisibleFromSaved(saved);
-        }
-      } catch (_) { /* mặc định mở sidepanel */ }
-    }
+    // 0.62: tự động chỉ chạy khi Side Panel đang mở/kết nối; chưa mở
+    // thì hoãn (autoDeferred) tới khi sidepanel kết nối.
     buildPanel();
+    installHisNativeAddManufacturerGuard();
+    restoreNavState();
+    if (pageKind !== "dmdc") restoreDmdcSession();
+    if (pageKind !== "ngoaidm") restoreNgoaidmSession();
+    setActiveModule(pageKind === "staff" ? "staff"
+      : pageKind === "yearend" ? "yearend"
+      : ["catalog", "interaction", "dmdc", "ngoaidm", "manufacturer"]
+          .includes(pageKind) ? "drug" : state.activeModule);
+    if (pageKind === "manufacturer") setDrugFunction("dmdc");
+    if (pageKind === "dmdc" && restoreDmdcSession() &&
+        state.dmdcPreviewKey) {
+      // Vừa chuyển sang DMDC để điền thử: chờ form HIS nạp rồi điền,
+      // vẫn không tự lưu/bấm Thêm.
+      let tries = 0;
+      const timer = setInterval(() => {
+        tries++;
+        if (document.getElementById("tenthuoc_syt") || tries >= 20) {
+          clearInterval(timer);
+          fillDmdcFormPreview(state.dmdcPreviewKey);
+        }
+      }, 500);
+    }
+    if (pageKind === "ngoaidm" && restoreNgoaidmSession() &&
+        state.ngoaidmPreviewKey) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        tries++;
+        if (findHisFieldByLabel("Tên vật tư") || tries >= 20) {
+          clearInterval(timer);
+          fillNgoaidmFormPreview(state.ngoaidmPreviewKey);
+        }
+      }, 500);
+    }
+    // Danh sách 95 đơn vị hiện ngay từ dữ liệu nhúng, trước mọi API.
+    renderYearEndUnits();
     renderDrugProgress();
+    // 0.77: form nhà sản xuất chỉ chạy trong iframe ngầm ẩn; không
+    // tự chạy việc, không kéo tab chính, không mở tab nhìn thấy.
     updateDrugActionButtons();
     els.screen.textContent = screenLabel(pageKind);
     // Tự kiểm tra bản mới khi mở panel, chạy nền không chặn đọc danh mục.
@@ -4292,8 +6966,9 @@
     state.pendingAddQueue = pageKind === "interaction" && storageArea
       ? await loadAddQueueAsync(storageArea) : null;
     if (state.pendingAddQueue) state.drugInteractionReturn = true;
-    const restored = pageKind === "staff" ? false : await restoreSavedResult();
-    if (pageKind !== "staff") {
+    const restored = pageKind === "staff" || pageKind === "yearend"
+      ? false : await restoreSavedResult();
+    if (pageKind !== "staff" && pageKind !== "yearend") {
       const savedWorkflow = storageArea
         ? await loadWorkflowAsync(storageArea) : null;
       if (restored) {
@@ -4313,9 +6988,33 @@
       refreshUnitName(12).then((name) => {
         if (!name && els.unit) els.unit.textContent = "Chưa đọc được tên đơn vị";
       }).catch(() => {});
-      setStaffMessage("Đang tự tải danh sách nhân viên…");
-      loadStaffList({ auto: true }).catch((err) => setStaffMessage(
-        err && err.message ? err.message : String(err), true));
+      if (state.panelVisible) {
+        setStaffMessage("Đang tự tải danh sách nhân viên…");
+        loadStaffList({ auto: true }).catch((err) => setStaffMessage(
+          err && err.message ? err.message : String(err), true));
+      } else {
+        state.autoDeferred = true;
+        setStaffMessage("Mở Side Panel để tự tải danh sách nhân viên…");
+      }
+      renderApiCaptureDiagnostics();
+      return;
+    }
+    if (pageKind === "other") {
+      refreshUnitName(12).then((name) => {
+        if (!name && els.unit) els.unit.textContent = "Chưa đọc được tên đơn vị";
+      }).catch(() => {});
+      renderYearEndUnits();
+      renderApiCaptureDiagnostics();
+      return;
+    }
+    if (pageKind === "yearend") {
+      // Vào chức năng là tự đọc đơn vị gốc, hiện danh sách 95 đơn vị
+      // + xem trước; xác nhận một lần mới chạy hàng loạt.
+      refreshUnitName(12).then((name) => {
+        if (!name && els.unit) els.unit.textContent = "Chưa đọc được tên đơn vị";
+      }).catch(() => {});
+      if (state.panelVisible) loadYearEnd().catch(() => {});
+      else state.autoDeferred = true;
       renderApiCaptureDiagnostics();
       return;
     }
@@ -4323,6 +7022,14 @@
     while (Date.now() < deadline) {
       state.unitName = readUnitName() || state.unitName;
       if (state.unitName) els.unit.textContent = state.unitName;
+      if (isRecognizedPage() && !state.panelVisible &&
+          (pageKind === "catalog" || pageKind === "interaction")) {
+        // Chưa mở Side Panel: hoãn tự chạy, không tiêu cờ auto-run.
+        state.autoDeferred = true;
+        if (pageKind === "interaction") state.drugPageRecognized = true;
+        refreshUnitName(12).catch(() => {});
+        return;
+      }
       if (isRecognizedPage()) {
         if (!state.unitName) {
           refreshUnitName(12).then((name) => {
