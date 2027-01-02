@@ -21,6 +21,28 @@ const PARAM_ADD_PATH = "/web_his/themthamsodonvi";
 const PARAM_UPDATE_PATH = "/web_his/suathamsodonvi";
 const PARAM_UNITS_PATH = "/web_his/thietlapdonvi";
 const PARAM_API_TIMEOUT_MS = 15000;
+const EXCLUDED_UNIT_CODES = new Set([
+  "1",     // Sở y tế tỉnh Bình Dương
+  "74169", // Phòng khám đa khoa Đại Minh Phước
+  "74002", // BV YHCT
+  "74004", // BV Phụ Sản Nhi Bình Dương
+  "74007", // TTCS SKSS Bình Dương
+  "74028", // TTYT Dĩ An
+  "74115", // Bệnh viện ĐK Cao su Dầu Tiếng
+  "74149", // Phòng Khám Đa Khoa Ngọc Hồng
+  "74211", // Phòng khám đa khoa Bạch Đằng
+  "74988", // Phòng khám đa khoa Sài Gòn - Tân Bình
+  "74996", // TRUNG TÂM KIỂM SOÁT BỆNH TẬT TỈNH BÌNH DƯƠNG
+  "82023", // Bệnh viện Đa Khoa Khu Vực Gò Công - Test
+  "96014", // BVĐK Trần Văn Thời
+]);
+
+function filterAllowedAddonUnits(units) {
+  return (units || []).filter((u) => {
+    const ma = pText(u && u.ma);
+    return ma && !EXCLUDED_UNIT_CODES.has(ma);
+  });
+}
 
 const pText = (v) => String(v === null || v === undefined ? "" : v).trim();
 
@@ -186,7 +208,7 @@ async function loadParamUnits(fetchFn, origin, timeoutMs) {
   const html = await paramFetchText(
     fetchFn, paramApiBase(origin) + PARAM_UNITS_PATH,
     "Tải danh sách đơn vị", timeoutMs);
-  return parseUnitsFromThietLapHtml(html);
+  return filterAllowedAddonUnits(parseUnitsFromThietLapHtml(html));
 }
 
 function normalizeUnitParamRow(row) {
@@ -627,7 +649,8 @@ if (typeof module !== "undefined" && module.exports) {
 }
 Object.assign(globalThis, {
   PARAM_LIST_PATH, PARAM_ADD_PATH, PARAM_UPDATE_PATH, PARAM_UNITS_PATH,
-  PARAM_API_TIMEOUT_MS, paramConvertArray, paramListUrl, paramAddUrl,
+  PARAM_API_TIMEOUT_MS, EXCLUDED_UNIT_CODES, filterAllowedAddonUnits,
+  paramConvertArray, paramListUrl, paramAddUrl,
   paramUpdateUrl, parseUnitsFromThietLapHtml, mergeLiveAndStaticUnits,
   validateParamInput,
   applyParamValueTemplate, loadParamUnits, normalizeUnitParamRow,

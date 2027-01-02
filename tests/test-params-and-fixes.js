@@ -582,6 +582,31 @@ async function check(name, fn) {
     assert.ok(books.some((b) => b.TENQUYEN === "GNO_2027" && b.TRANGTHAI === "1"));
   });
 
+  await check("Loại bỏ 13 đơn vị không dùng khỏi danh sách sống của addon", async () => {
+    const html = '<select id="donvi_tl">' +
+      '<option value="1">Sở y tế</option>' +
+      '<option value="74169">PK Đại Minh Phước</option>' +
+      '<option value="74002">BV YHCT</option>' +
+      '<option value="74004">BV Phụ Sản Nhi</option>' +
+      '<option value="74007">TTCS SKSS</option>' +
+      '<option value="74028">TTYT Dĩ An</option>' +
+      '<option value="74115">BV Cao su Dầu Tiếng</option>' +
+      '<option value="74149">PK Ngọc Hồng</option>' +
+      '<option value="74211">PK Bạch Đằng</option>' +
+      '<option value="74988">PK Sài Gòn - Tân Bình</option>' +
+      '<option value="74996">CDC Bình Dương</option>' +
+      '<option value="82023">Gò Công Test</option>' +
+      '<option value="96014">BVĐK Trần Văn Thời</option>' +
+      '<option value="74066">TTYT Tân Uyên</option>' +
+      '<option value="74050">TTYT Bến Cát</option>' +
+      "</select>";
+    const kept = await param.loadParamUnits(
+      async () => ({ ok: true, status: 200, text: async () => html }),
+      "https://his.vn"
+    );
+    assert.deepStrictEqual(kept.map((u) => u.ma), ["74066", "74050"]);
+  });
+
   console.log("ALL PASSED (" + passed + " checks)");
 })().catch((err) => {
   console.error("FAIL:", err);
