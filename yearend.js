@@ -2,7 +2,7 @@
 // 31/12/2026 + HAR đổi đơn vị 01/01/2027, xem
 // API-QUYEN-GIAY-NGHI-OM.md và API-THIET-LAP-DON-VI.md). Logic thuần +
 // trình tự chạy nhận fetchFn tiêm vào để test Node không cần HIS thật.
-// Danh sách 95 đơn vị nằm ở yearend-units.js (sinh từ JSON), file này
+// Danh sách 103 đơn vị nằm ở yearend-units.js (sinh từ JSON), file này
 // chỉ chứa logic, không hardcode mã/tên đơn vị nào.
 ;(function () {
 "use strict";
@@ -51,16 +51,17 @@ const yeNorm = (s) => yeStripAccents(s).toLowerCase()
 // ---------- Danh sách đơn vị: tìm không dấu + Check all ----------
 function normalizeYearEndUnit(unit) {
   const u = unit || {};
-  return { ma: yeText(u.ma), ten: yeText(u.ten) };
+  return { ma: yeText(u.ma), ten: yeText(u.ten), tuyen_bv: Number(u.tuyen_bv) || 0 };
 }
 
 // Tìm theo mã/tên không dấu: mọi từ khóa phải khớp mã hoặc tên.
 // Từ khóa rỗng hiện tất cả; lựa chọn đã check nằm ngoài hàm này nên
 // đổi/xóa từ khóa không mất lựa chọn.
-function filterYearEndUnits(units, query) {
+function filterYearEndUnits(units, query, route) {
+  const r = Number(route) || 0;
   const tokens = yeNorm(query).split(" ").filter(Boolean);
   const list = (units || []).map(normalizeYearEndUnit)
-    .filter((u) => u.ma);
+    .filter((u) => u.ma && (!r || u.tuyen_bv === r));
   if (!tokens.length) return list;
   return list.filter((u) => {
     const hay = yeNorm(u.ma + " " + u.ten);
@@ -189,8 +190,18 @@ function validateYearEndTemplate(input) {
   const soBatDau = numField("soBatDau", "Số bắt đầu");
   const soKetThuc = numField("soKetThuc", "Số kết thúc");
   const soHienTai = numField("soHienTai", "Số hiện tại");
-  if (soChuSoSau && Number(soChuSoSau) < 1) {
-    err("soChuSoSau", "Số chữ số phần đuôi (*): phải từ 1 trở lên.");
+  // 0.79: chỉ chọn 5 hoặc 6 chữ số phần đuôi (mặc định 6 ở panel).
+  if (soChuSoSau && !["5", "6"].includes(soChuSoSau)) {
+    err("soChuSoSau",
+      "Số chữ số phần đuôi (*): chỉ chọn 5 hoặc 6, đang là \"" +
+      soChuSoSau + "\".");
+  }
+  const expectedEnd = soChuSoSau === "5" ? "99999"
+    : soChuSoSau === "6" ? "999999" : "";
+  if (expectedEnd && soKetThuc && soKetThuc !== expectedEnd) {
+    err("soKetThuc", "Số kết thúc (*): chọn " + soChuSoSau +
+      " chữ số phần đuôi thì phải là " + expectedEnd +
+      " (1–" + expectedEnd + "), đang là " + soKetThuc + ".");
   }
   if (soBatDau && soKetThuc && Number(soBatDau) > Number(soKetThuc)) {
     err("soBatDau", "Số bắt đầu (*): lớn hơn Số kết thúc (" +
@@ -554,6 +565,31 @@ async function runYearEndBook(options) {
   const suspended = [];
   const paramFixed = [];
   let action = "";
+  // 0.79 rollback: ghi trạng thái TRƯỚC từng bước ghi đã kiểm chứng,
+  // phát ngay qua onRollbackItem (lỗi giữa chừng vẫn rollback được
+  // phần đã ghi). Chỉ quyển/tham số có thao tác ngược xác định.
+  const onRollbackItem = typeof options.onRollbackItem === "function"
+    ? options.onRollbackItem : null;
+  const rollbackData = { unitCode: expectedUnit || "",
+    unitName: options.unitName || "",
+    soChuSoSau: yeText(template.soChuSoSau) || "6",
+    soBatDau: yeText(template.soBatDau) || "1",
+    soKetThuc: yeText(template.soKetThuc) || "999999",
+    suspendedBooks: [],
+    targetBook: null, created: false, paramChanges: [] };
+  const emitRollback = () => {
+    if (!onRollbackItem) return;
+    if (!rollbackData.suspendedBooks.length &&
+        !rollbackData.targetBook && !rollbackData.paramChanges.length) return;
+    try {
+      onRollbackItem({ key: "yearend-" + rollbackData.unitCode,
+        feature: "yearend", canRollback: true,
+        label: "[" + rollbackData.unitCode + "] Quyển/tham số năm " + year +
+        " · " + rollbackData.soChuSoSau + " chữ số đuôi (" +
+        rollbackData.soBatDau + "–" + rollbackData.soKetThuc + ")",
+        data: JSON.parse(JSON.stringify(rollbackData)) });
+    } catch (_) { /* ghi rollback không được phá luồng chính */ }
+  };
 
   const loadBooksChecked = async () => {
     const list = await loadYearEndBooks(fetchFn, origin, yeOpts);
@@ -568,6 +604,7 @@ async function runYearEndBook(options) {
   let books = Array.isArray(options.initialBooks)
     ? options.initialBooks : await loadBooksChecked();
   const unitCode = expectedUnit || yearEndUnitCode(books);
+  rollbackData.unitCode = unitCode;
   if (!unitCode) {
     throw new Error("Tải danh sách quyển: chưa đọc được mã đơn vị " +
       "từ DVTT/ký hiệu quyển.");
@@ -597,6 +634,9 @@ async function runYearEndBook(options) {
         ": tải lại danh sách chưa thấy TRANGTHAI=0, dừng tại bước này.");
     }
     suspended.push(old.tenQuyen);
+    rollbackData.suspendedBooks.push(
+      Object.assign({}, old, { trangThai: "1" }));
+    emitRollback();
     log("Đã tạm ngưng quyển cũ " + old.tenQuyen + ".");
   }
 
@@ -634,6 +674,11 @@ async function runYearEndBook(options) {
       ": tải lại danh sách chưa thấy quyển đang hoạt động, " +
       "dừng tại bước này.");
   }
+  if (action === "created" || action === "activated") {
+    rollbackData.targetBook = Object.assign({}, target);
+    rollbackData.created = action === "created";
+    emitRollback();
+  }
   const stillActiveOld = books.filter((b) => b.trangThai === "1" &&
     b.maQuyen !== target.maQuyen);
   if (stillActiveOld.length) {
@@ -650,6 +695,9 @@ async function runYearEndBook(options) {
       { url: [unitCode, change.to, change.code].join("```") }),
       "Sửa tham số " + change.code, timeoutMs);
     paramFixed.push(change.code);
+    rollbackData.paramChanges.push(
+      { code: change.code, from: change.from, to: change.to });
+    emitRollback();
     log("Đã sửa tham số " + change.code + ": " +
       change.from + " → " + change.to + ".");
   }
@@ -675,7 +723,7 @@ async function runYearEndBook(options) {
     " đang hoạt động, tham số " +
     YEAR_END_PARAM_CODES.join("/") + " = " + plan.paramValue + ".");
   return { status: "done", action, plan, books, params,
-    suspended, paramFixed };
+    suspended, paramFixed, rollbackData };
 }
 
 // Một đơn vị trong hàng loạt: đổi đơn vị (kiểm SUCCESS) → kiểm DVTT
@@ -696,7 +744,8 @@ async function runYearEndUnit(options) {
   return runYearEndBook({
     fetchFn: options.fetchFn, origin: options.origin || "",
     targetYear: options.targetYear, template: options.template,
-    today: options.today, unitCode: unit.ma, log: options.log,
+    today: options.today, unitCode: unit.ma, unitName: unit.ten,
+    log: options.log, onRollbackItem: options.onRollbackItem,
     timeoutMs: options.timeoutMs, initialBooks: books,
   });
 }
@@ -795,6 +844,7 @@ async function runYearEndBulk(options) {
         const result = await runYearEndUnit({
           fetchFn, origin, unit, targetYear: year, template,
           today: options.today, timeoutMs: options.timeoutMs,
+          onRollbackItem: options.onRollbackItem,
           // Nhật ký từng bước hiện ngay, không nuốt vào mảng chờ xong.
           log: (t) => log(unit.ma + ": " + t),
         });

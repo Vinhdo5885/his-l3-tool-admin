@@ -433,7 +433,7 @@ html, body { margin: 0; padding: 0; height: 100%; }
   display: flex; flex-direction: column; gap: 4px;
   font-size: 12.5px; font-weight: 600; color: var(--text-2);
 }
-#ttt-panel .ttt-yearend-field input {
+#ttt-panel .ttt-yearend-field input, #ttt-panel .ttt-yearend-field select {
   width: 140px; min-height: 36px; padding: 7px 10px;
   border: 1px solid var(--border); border-radius: 6px;
   font-size: 14px; font-weight: 600; background: var(--surface);
@@ -566,6 +566,34 @@ html, body { margin: 0; padding: 0; height: 100%; }
   font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 #ttt-panel .ttt-api-capture { display: block; }
+/* 0.79 Nhật ký/Log + Rollback */
+#ttt-panel .ttt-audit-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+#ttt-panel .ttt-audit-tools input, #ttt-panel .ttt-audit-tools select {
+  min-height: 36px; padding: 7px 10px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--surface); color: var(--text); font-size: 13px;
+}
+#ttt-panel .ttt-audit-tools input { grid-column: 1 / -1; }
+#ttt-panel .ttt-audit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+#ttt-panel .ttt-audit-list { display: flex; flex-direction: column; margin: 8px 0; max-height: 320px; overflow-y: auto; }
+#ttt-panel .ttt-audit-row {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 7px 9px; border: 1px solid var(--border); border-top: 0;
+  background: var(--bg); color: var(--text); font-size: 12.5px; cursor: pointer;
+}
+#ttt-panel .ttt-audit-row:first-child { border-top: 1px solid var(--border); border-radius: 6px 6px 0 0; }
+#ttt-panel .ttt-audit-row:last-child { border-radius: 0 0 6px 6px; }
+#ttt-panel .ttt-audit-row-head { color: var(--text-2); font-variant-numeric: tabular-nums; }
+#ttt-panel .ttt-audit-row-label { overflow-wrap: anywhere; }
+#ttt-panel .ttt-audit-error .ttt-audit-row-label { color: var(--danger); font-weight: 600; }
+#ttt-panel .ttt-audit-rollback-item {
+  display: flex; gap: 8px; align-items: flex-start; padding: 6px 0;
+  border-top: 1px solid var(--border); font-size: 12.5px; overflow-wrap: anywhere;
+}
+#ttt-panel .ttt-audit-preview {
+  white-space: pre-line; margin: 8px 0; padding: 10px;
+  border: 1px solid var(--accent); border-radius: 8px;
+  background: var(--surface-2); font-size: 12.5px;
+}
 #ttt-panel .ttt-api-capture-title { font-size: 13.5px; font-weight: 700; }
 
 /* Cập nhật phiên bản: ẩn hoàn toàn khi không có bản mới. */
@@ -637,3 +665,7 @@ html, body { margin: 0; padding: 0; height: 100%; }
 #ttt-panel .ttt-preview-name:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
+
+#ttt-panel .ttt-route-filter { display:flex; gap:6px; margin:6px 0; }
+#ttt-panel .ttt-route-filter button { flex:1; padding:6px 4px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); cursor:pointer; font:inherit; }
+#ttt-panel .ttt-route-filter button.ttt-route-active { background:var(--accent,#2563eb); color:#fff; border-color:transparent; font-weight:700; }

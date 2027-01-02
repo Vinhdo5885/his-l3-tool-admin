@@ -1,7 +1,7 @@
-# His L3 - VDH Tool 0.78 — addon Chrome bản test
+# His L3 - VDH Tool 0.79 — addon Chrome bản test
 
 **His L3 - VDH Tool** là tool admin HIS nhiều chức năng, phát triển dần theo
-module. Tiêu đề sidepanel hiển thị kèm số phiên bản: **His L3 - VDH Tool 0.78**. Bản test 0.78 chạy ba nhóm: nhóm **Nhân viên**
+module. Tiêu đề sidepanel hiển thị kèm số phiên bản: **His L3 - VDH Tool 0.79**. Bản test 0.79 chạy ba nhóm: nhóm **Nhân viên**
 (Reset mật khẩu hàng loạt ở DM - Nhân viên) và nhóm **Dược** theo
 **luồng một tab duy nhất**: ở **DM - Tương tác thuốc** bấm chạy, addon thử
 lấy danh mục dược vật tư bằng API cùng domain ngay trong tab đó; nếu buộc
@@ -21,7 +21,7 @@ từ mạng. Ảnh gốc chỉ giữ trong
 source dự án để dùng lại, **không đóng vào ZIP** phát hành cho gọn; ZIP chỉ
 chứa các icon 16/32/48/128 trong `icons/`.
 
-## Giao diện sidepanel 0.78 — VDH Titanium Admin 2.0
+## Giao diện sidepanel 0.79 — VDH Titanium Admin 2.0
 
 Bố cục mới theo báo cáo UI/UX audit: **Icon Rail dọc 52px** bên trái (icon + nhãn 10px: Nhân viên/Dược/Cuối năm, dưới cùng Nhiệm vụ có badge số lỗi và API), **Context Bar 44px** trên cùng vùng nội dung (đơn vị đang thao tác là dòng chính, màn hình HIS + phiên bản là dòng phụ, nút sáng/tối + đóng ở góc phải), **một vùng cuộn duy nhất** cho nội dung module và **Sticky Action Bar** cố định ở đáy (tóm tắt đã chọn/tiến trình + nút chính; Tạm dừng/Dừng chỉ hiện khi đang chạy). Bấm rail/chức năng tự điều hướng tab HIS hiện tại đến đúng trang của chức năng đó (0.73).
 
@@ -771,7 +771,7 @@ quyển năm mới và kiểm chứng quyển/tham số trên HIS sau khi chạy
 ## Tạo quyển số giấy nghỉ ốm hàng loạt 0.53
 
 Module **Cuối năm** nâng từ một đơn vị (0.52) lên **hàng loạt** cho
-**95 đơn vị (93 đơn vị mã 74 Tuyến BV=4 sau khi loại 74116, 74117, 74118, 74119, 74120–74129, 74145, 74163, 74167, 74189, 74192, 74193, 74200, 74209, 74222, 74240, 74241 theo chốt 01/01/2027, bổ sung 74026 — CTCP Bệnh viện Đa khoa Năm Anh và 74224 — Phòng khám đa khoa Sài Gòn - Tân Bình, Tuyến BV=3; không thêm 74024)**. Danh sách mã–tên nhúng sẵn trong
+**103 đơn vị (95 đơn vị cũ + 8 mã bổ sung 02/01/2027: 74066, 74039, 74102, 74202, 74050, 74201, 74089 tuyến 3 và 74008 tuyến 4; trước đó 93 đơn vị mã 74 Tuyến BV=4 sau khi loại 74116, 74117, 74118, 74119, 74120–74129, 74145, 74163, 74167, 74189, 74192, 74193, 74200, 74209, 74222, 74240, 74241 theo chốt 01/01/2027, bổ sung 74026 — CTCP Bệnh viện Đa khoa Năm Anh và 74224 — Phòng khám đa khoa Sài Gòn - Tân Bình, Tuyến BV=3; không thêm 74024)**. Danh sách mã–tên nhúng sẵn trong
 `yearend-units.js`, sinh tự động từ
 `../danh-sach-don-vi-tuyen4-74.json` trong source dự án (không sửa tay
 từng dòng trong logic; cập nhật danh sách thì sinh lại file dữ liệu
@@ -783,7 +783,7 @@ HIS; mọi request ghi vào khung **Bắt API** cuối panel
 **Chọn đơn vị:** check lẻ từng đơn vị hoặc **Check all** (chọn một
 phần hiện gạch ngang indeterminate). Ô tìm mã/tên **không dấu** thu
 gọn danh sách; Check all chỉ áp dụng tập đang hiện, đổi/xóa từ khóa
-không mất lựa chọn cũ. Panel hiện **Đã chọn x/95**, danh sách cuộn
+không mất lựa chọn cũ. Panel hiện **Đã chọn x/103**, danh sách cuộn
 gọn trong panel.
 
 **Chỉ nhập Năm đích (*)** mặc định năm hiện tại (ví dụ 2027). Tên
@@ -925,3 +925,7 @@ Người dùng báo mỗi lần bấm thuốc lại thêm mới nhà sản xuấ
 ## 0.78 — Sửa click tên thuốc không tự điền form DMDC SYT
 
 Video thật 0.77: click Tiêu trĩ Q, combobox đổi sang Thuốc YHCT nhưng mọi ô chữ trống. Nguyên nhân: điền ô chữ trước rồi mới đổi combobox (HIS xóa form khi đổi phân loại) và `setHisField` focus+keyup từng ô kích hoạt autocomplete xóa giá trị; click còn qua đường dẫn vị trí phần tử dễ lệch snapshot. Bản 0.78: click gửi thẳng khóa dòng thuốc về tab HIS; chọn combobox Tân dược/YHCT **trước**, chờ ổn định, điền lặng (không focus/keyup) theo nhãn trường nhìn thấy, dự phòng id; đọc ngược kiểm chứng, ô bị xóa điền lại, panel báo **x/19 trường đọc ngược thật** hoặc lỗi rõ từng trường. Ngoài DM đọc ngược/điền lại tương tự. ZIP local `His-L3-VDH-Tool-0.78-test-Chrome.zip`; Release `v0.78-test` đủ 3 ZIP Chrome/Edge/Cốc Cốc, link cố định `releases/latest/download/His-L3-VDH-Tool-<Chrome|Edge|CocCoc>.zip`. **Chưa nghiệm thu Chrome/HIS thật bằng bản 0.78.**
+
+## 0.79 — Nhật ký/Log request-response + Rollback + chọn 5/6 chữ số đuôi
+
+Drawer thêm tab **Nhật ký** (rail **Log**): ghi request/response của addon và request trang HIS tự gọi, theo tác vụ từng đợt chạy; che token/cookie/mật khẩu/secret/Authorization/session/CCCD/SĐT/email/BHYT trước khi lưu/hiển thị/xuất; lọc/tìm không dấu theo chức năng/loại/kết quả, xem chi tiết từng dòng, **Copy** chi tiết/log đã lọc, **Xuất log** CSV mở Excel, lưu bền `chrome.storage.local` giới hạn 500 dòng/60 tác vụ/~1,5MB ký tự (bỏ request đọc HIS cũ trước), **Xóa log** có xác nhận. **Rollback theo tác vụ:** check từng mục → xem trước → xác nhận → chạy từng bước + đọc lại kiểm chứng + log rollback + khôi phục đơn vị gốc. Chỉ **Cuối năm** rollback tự động được (khôi phục tham số 86237/869994 về giá trị trước, tạm ngưng quyển đích đã tạo/kích hoạt, kích hoạt lại quyển cũ; quyển tạo mới không xóa được vì chưa có API xóa nên chỉ tạm ngưng; trạng thái hiện tại lệch trạng thái sau chạy thì báo xung đột, không ghi đè). Nhân viên reset/tương tác/DMDC SYT/ngoài DM BHYT/nhà sản xuất ghi rõ lý do không rollback tự động (chưa có thao tác ngược/API xóa đã xác minh, mật khẩu cũ không ghi lại). Cuối năm thêm ô **Số chữ số phần đuôi** chọn **5** (1–99999) hoặc **6** (1–999999, mặc định 6): xem trước, chạy thật, log và rollback đều ghi lựa chọn. ZIP `His-L3-VDH-Tool-0.79-test-Chrome.zip`; Git/Release v0.79-test đủ 3 bản Chrome/Edge/Cốc Cốc. **Chưa nghiệm thu Chrome/HIS thật bằng bản 0.79.**

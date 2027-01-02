@@ -1,4 +1,4 @@
-// His L3 - VDH Tool 0.78 — Chrome Side Panel thật, Titanium Admin 2.0.
+// His L3 - VDH Tool 0.79 — Chrome Side Panel thật, Titanium Admin 2.0.
 // UI render trong panel của Chrome (không overlay che trang HIS).
 // Content script ở tab HIS giữ cây panel + mọi luồng thao tác HIS;
 // sidepanel nhận snapshot, render, và gửi sự kiện người dùng về tab.

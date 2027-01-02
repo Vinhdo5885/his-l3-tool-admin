@@ -1,6 +1,6 @@
 // Danh sách đơn vị Cuối năm — sinh tự động từ
-// ../danh-sach-don-vi-tuyen4-74.json (95 đơn vị mã 74: tuyến 4 còn lại
-// sau loại trừ + 74026, 74224 tuyến 3; trường ma/ten; nguồn và ngày
+// ../danh-sach-don-vi-tuyen4-74.json (103 đơn vị mã 74: tuyến 4 còn lại
+// sau loại trừ + tuyến 3 bổ sung; trường ma/ten; nguồn và ngày
 // đọc ghi trong file JSON đó).
 // Không sửa tay từng dòng trong logic; cần cập nhật thì sinh lại file
 // này từ JSON rồi tăng phiên bản addon.
@@ -13,6 +13,11 @@ const __hisL3Modules = globalThis.__hisL3VdhToolModules ||
   (globalThis.__hisL3VdhToolModules = {});
 if (__hisL3Modules.yearendUnits === __hisL3ModuleVersion) return;
 const YEAR_END_UNITS = [
+ {
+  "ma": "74008",
+  "ten": "Phòng khám đa khoa thuộc Trạm Y tế phường Thủ Dầu Một",
+  "tuyen_bv": 4
+ },
  {
   "ma": "74009",
   "ten": "Điểm Y tế của TYT Phường Chánh Hiệp",
@@ -75,7 +80,8 @@ const YEAR_END_UNITS = [
  },
  {
   "ma": "74026",
-  "ten": "CTCP Bệnh viện Đa khoa Năm Anh"
+  "ten": "CTCP Bệnh viện Đa khoa Năm Anh",
+  "tuyen_bv": 3
  },
  {
   "ma": "74029",
@@ -111,6 +117,11 @@ const YEAR_END_UNITS = [
   "ma": "74035",
   "ten": "Điểm y tế 1 của TYT phường Đông Hòa",
   "tuyen_bv": 4
+ },
+ {
+  "ma": "74039",
+  "ten": "Trung tâm y tế thành phố Thuận An",
+  "tuyen_bv": 3
  },
  {
   "ma": "74040",
@@ -161,6 +172,11 @@ const YEAR_END_UNITS = [
   "ma": "74049",
   "ten": "Phòng khám ĐKKV Vĩnh Phú",
   "tuyen_bv": 4
+ },
+ {
+  "ma": "74050",
+  "ten": "TRUNG TÂM Y TẾ KHU VỰC BẾN CÁT",
+  "tuyen_bv": 3
  },
  {
   "ma": "74051",
@@ -236,6 +252,11 @@ const YEAR_END_UNITS = [
   "ma": "74065",
   "ten": "Trạm Y tế Phường Phú An",
   "tuyen_bv": 4
+ },
+ {
+  "ma": "74066",
+  "ten": "Trung tâm y tế thành phố Tân Uyên",
+  "tuyen_bv": 3
  },
  {
   "ma": "74067",
@@ -343,6 +364,11 @@ const YEAR_END_UNITS = [
   "tuyen_bv": 4
  },
  {
+  "ma": "74089",
+  "ten": "trung tâm y tế khu vực Phú Giáo",
+  "tuyen_bv": 3
+ },
+ {
   "ma": "74090",
   "ten": "Điểm y tế 1 của Trạm Y tế Xã Phú Giáo",
   "tuyen_bv": 4
@@ -401,6 +427,11 @@ const YEAR_END_UNITS = [
   "ma": "74101",
   "ten": "Trạm Y tế xã Phước Hòa",
   "tuyen_bv": 4
+ },
+ {
+  "ma": "74102",
+  "ten": "Trung tâm y tế huyện Dầu Tiếng",
+  "tuyen_bv": 3
  },
  {
   "ma": "74103",
@@ -473,8 +504,19 @@ const YEAR_END_UNITS = [
   "tuyen_bv": 4
  },
  {
+  "ma": "74201",
+  "ten": "Trung tâm Y tế khu vực Bắc Tân Uyên",
+  "tuyen_bv": 3
+ },
+ {
+  "ma": "74202",
+  "ten": "Trung tâm Y tế huyện Bàu Bàng",
+  "tuyen_bv": 3
+ },
+ {
   "ma": "74224",
-  "ten": "Phòng khám đa khoa Sài Gòn - Tân Bình"
+  "ten": "Phòng khám đa khoa Sài Gòn - Tân Bình",
+  "tuyen_bv": 3
  },
  {
   "ma": "74997",

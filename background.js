@@ -103,7 +103,7 @@ try {
 const PANEL_SCRIPT_FILES = [
   "synonyms.js", "data-byt.js", "matcher.js", "update.js", "session.js",
   "form.js", "logo-data.js", "staff.js", "yearend-units.js",
-  "yearend.js", "dmdc.js", "ngoaidm.js", "progress.js", "content.js",
+  "yearend.js", "dmdc.js", "ngoaidm.js", "progress.js", "audit.js", "content.js",
 ];
 async function injectBridge(tabId) {
   try {

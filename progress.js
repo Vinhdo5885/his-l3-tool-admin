@@ -1,14 +1,14 @@
-// His L3 - VDH Tool 0.78 — tiến trình + xuất file lỗi dùng chung
+// His L3 - VDH Tool 0.79 — tiến trình + xuất file lỗi dùng chung
 // mọi chức năng: Nhân viên reset, Dược tương tác, Dược DMDC SYT,
 // Cuối năm quyển. File lỗi CSV (BOM UTF-8, mở bằng Excel) gồm
 // dòng/mục lỗi + lý do từng dòng.
 "use strict";
 if (typeof globalThis !== "undefined" &&
-    globalThis.__hisL3ProgressVersion === "0.78.0") {
+    globalThis.__hisL3ProgressVersion === "0.79.0") {
   // đã nạp
 } else {
 if (typeof globalThis !== "undefined") {
-  globalThis.__hisL3ProgressVersion = "0.78.0";
+  globalThis.__hisL3ProgressVersion = "0.79.0";
 }
 
 const RUN_FEATURES = {

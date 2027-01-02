@@ -1,4 +1,4 @@
-// His L3 - VDH Tool 0.78 — Thêm Dược vật tư ngoài DM BHYT (module Dược).
+// His L3 - VDH Tool 0.79 — Thêm Dược vật tư ngoài DM BHYT (module Dược).
 // Route /web_his/duocvattungoaidm. HAR 01/01/2027 18:24 bắt API Thêm
 // GET themvattungoaidm?url=<20 trường nối ```>&sothau=<số thầu>;
 // response "1" = đã tồn tại, "0" = thêm mới (tổng danh sách tăng 1).
@@ -8,10 +8,10 @@
 // dòng hướng dẫn bắt đầu # (tự bỏ). Import .csv/.xlsx đọc local.
 "use strict";
 if (typeof globalThis !== "undefined" &&
-    globalThis.__hisL3NgoaiDmVersion === "0.78.0") {
+    globalThis.__hisL3NgoaiDmVersion === "0.79.0") {
   // đã nạp
 } else {
-if (typeof globalThis !== "undefined") globalThis.__hisL3NgoaiDmVersion = "0.78.0";
+if (typeof globalThis !== "undefined") globalThis.__hisL3NgoaiDmVersion = "0.79.0";
 
 // 19 trường form Thông tin dược vật tư (khảo sát thật 01/01/2027).
 // required: 6 trường dấu * trên form. Ngoài danh mục khóa đã tích sẵn.

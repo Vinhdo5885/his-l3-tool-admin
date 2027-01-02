@@ -1,8 +1,8 @@
 {
   "name": "His L3 - VDH Tool",
-  "notes": "Bản test 0.78: sửa click tên thuốc DMDC SYT không tự điền form (video thật 0.77: combobox đổi Thuốc YHCT nhưng ô chữ trống). Click gửi thẳng khóa dòng, chọn combobox Tân dược/YHCT trước rồi điền lặng theo nhãn trường, đọc ngược kiểm chứng và điền lại ô bị HIS xóa, panel báo số trường/19 đọc ngược thật hoặc lỗi rõ. Rà soát ngoài DM tương tự. Chưa nghiệm thu Chrome/HIS thật bằng bản 0.78.",
-  "releasedAt": "2027-01-01",
+  "notes": "Bản test 0.79: Nhật ký/Log request-response theo tác vụ (che token/cookie/mật khẩu/secret, lọc/tìm/xem chi tiết/Copy/Xuất log, lưu bền có giới hạn, xóa có xác nhận) + Rollback Cuối năm từng mục có xem trước/xác nhận/đọc lại kiểm chứng, chức năng khác ghi rõ lý do không rollback được; Cuối năm chọn Số chữ số phần đuôi 5 (1-99999) hoặc 6 (1-999999, mặc định 6). Chưa nghiệm thu Chrome/HIS thật. Cuối năm bổ sung 8 mã đơn vị (74066,74039,74102,74202,74050,74201,74089 tuyến 3; 74008 tuyến 4), tổng 103 đơn vị. Cuối năm có bộ chọn Tất cả/Tuyến 3/Tuyến 4 dưới ô tìm kiếm, lọc kết hợp, Check all chỉ đơn vị đang hiện, giữ lựa chọn khi chuyển tuyến.",
+  "releasedAt": "2027-01-02",
   "sha256": "",
-  "version": "0.78.0",
+  "version": "0.79.0",
   "zipUrl": "https://github.com/Vinhdo5885/his-l3-tool-admin/releases/latest/download/His-L3-VDH-Tool-Chrome.zip"
 }

@@ -6,7 +6,7 @@
       "32": "icons/icon32.png",
       "48": "icons/icon48.png"
     },
-    "default_title": "His L3 - VDH Tool 0.78"
+    "default_title": "His L3 - VDH Tool 0.79"
   },
   "background": {
     "service_worker": "background.js"
@@ -37,6 +37,7 @@
         "dmdc.js",
         "ngoaidm.js",
         "progress.js",
+        "audit.js",
         "content.js"
       ],
       "matches": [
@@ -64,7 +65,7 @@
     "sidePanel",
     "tabs"
   ],
-  "version": "0.78.0",
+  "version": "0.79.0",
   "side_panel": {
     "default_path": "sidepanel.html"
   }

@@ -1,4 +1,4 @@
-// His L3 - VDH Tool — bản test 0.78 (VDH Titanium Admin 2.0, Side Panel thật)
+// His L3 - VDH Tool — bản test 0.79 (VDH Titanium Admin 2.0, Side Panel thật)
 // Luồng MỘT tab duy nhất: vào DM - Tương tác thuốc (Menu HIS/module)
 // addon tự Load DM một lần, nút Lấy DM vẫn giữ để tải lại khi cần; addon thử lấy
 // danh mục dược vật tư bằng API cùng domain ngay trong tab đó; nếu buộc
@@ -35,9 +35,9 @@
   // nên tiêm lại không khai báo trùng const SYNONYMS/BYT_PAIRS/...
   const existingPanel = document.getElementById("ttt-panel");
   if (existingPanel &&
-      globalThis.__hisL3VdhToolContentVersion === "0.78.0") return;
+      globalThis.__hisL3VdhToolContentVersion === "0.79.0") return;
   if (existingPanel) existingPanel.remove();
-  globalThis.__hisL3VdhToolContentVersion = "0.78.0";
+  globalThis.__hisL3VdhToolContentVersion = "0.79.0";
 
   const state = {
     pageKind,
@@ -100,6 +100,7 @@
     yearEndOriginUnit: "",
     yearEndSelected: new Set(),
     yearEndFiltered: [],
+    yearEndRoute: 0,
     yearEndLoaded: false,
     yearEndLoading: false,
     yearEndRunning: false,
@@ -125,6 +126,11 @@
     hisNativeAddBypass: false, hisNativeAddBusy: false,
     staffTaskText: "",
     taskHistory: [],
+    auditEntries: [], auditTasks: [], auditLoaded: false,
+    auditFilter: { query: "", feature: "all", kind: "all", result: "all" },
+    auditDetailId: "", auditRollbackTaskId: "",
+    auditRollbackSelected: new Set(), auditBusy: false,
+    auditCurrentTask: {}, auditFeatureOverride: "",
     runs: {
       staff: createRunProgress("staff", 0),
       interaction: createRunProgress("interaction", 0),
@@ -136,7 +142,7 @@
 
   const currentVersion = (typeof chrome !== "undefined" && chrome.runtime &&
     chrome.runtime.getManifest)
-    ? chrome.runtime.getManifest().version : "0.78.0";
+    ? chrome.runtime.getManifest().version : "0.79.0";
   const updateChecker = createUpdateChecker({ currentVersion });
   // Lưu trữ qua service worker: content script chạm trực tiếp
   // chrome.storage.session bị Chrome chặn ("Access to storage is not
@@ -367,6 +373,18 @@
     }
     if (event.data.type !== "grid-capture" || !event.data.capture) return;
     state.gridCaptures.push(event.data.capture);
+    // 0.79: request/response trang HIS tự gọi cũng vào Nhật ký
+    // (che nhạy cảm, cắt ngắn response đọc danh sách).
+    try {
+      const cap = event.data.capture;
+      addAudit({ feature: "his", kind: "request",
+        label: "HIS tự gọi " + String(cap.method || "GET") + " " +
+          sanitizeAuditUrl(cap.url || ""),
+        method: cap.method || "GET", url: cap.url || "",
+        status: cap.status, ok: Number(cap.status) < 400,
+        requestBody: cap.body || "",
+        responseBody: String(cap.responseText || "").slice(0, 500) });
+    } catch (_) { /* log phụ */ }
     if (state.gridCaptures.length > 40) state.gridCaptures.shift();
     renderApiCaptureDiagnostics();
   });
@@ -742,9 +760,12 @@
         (changed.body.trim().startsWith("{")
           ? "application/json" : "application/x-www-form-urlencoded; charset=UTF-8") };
     }
-    const response = await fetch(changed.url, init);
+    const logged = await auditFetch(
+      staffFull ? "staff" : "interaction",
+      "API grid " + method, changed.url, init);
+    const response = logged.response;
     if (!response.ok) throw new Error("API grid trả lỗi " + response.status);
-    const text = await response.text();
+    const text = logged.text;
     const parsed = parseGridApiResponse(text);
     if (!parsed) throw new Error("API grid trả dữ liệu không phải JSON grid");
     return parsed;
@@ -1038,22 +1059,21 @@
     renderChrome();
   }
   function setDrawerTab(tab) {
-    state.drawerTab = tab === "api" ? "api" : "tasks";
+    state.drawerTab = ["api", "audit"].includes(tab) ? tab : "tasks";
     if (!els.panel) return;
-    const tasks = els.panel.querySelector("#ttt-drawer-tasks");
-    const api = els.panel.querySelector("#ttt-drawer-api");
-    if (tasks) tasks.hidden = state.drawerTab !== "tasks";
-    if (api) api.hidden = state.drawerTab !== "api";
-    const tabTasks = els.panel.querySelector("#ttt-tab-tasks");
-    const tabApi = els.panel.querySelector("#ttt-tab-api");
-    if (tabTasks) tabTasks.setAttribute("aria-selected",
-      state.drawerTab === "tasks" ? "true" : "false");
-    if (tabApi) tabApi.setAttribute("aria-selected",
-      state.drawerTab === "api" ? "true" : "false");
+    for (const name of ["tasks", "api", "audit"]) {
+      const pane = els.panel.querySelector("#ttt-drawer-" + name);
+      if (pane) pane.hidden = state.drawerTab !== name;
+      const tabBtn = els.panel.querySelector("#ttt-tab-" + name);
+      if (tabBtn) tabBtn.setAttribute("aria-selected",
+        state.drawerTab === name ? "true" : "false");
+    }
     if (els.drawerTitle) {
       els.drawerTitle.textContent = state.drawerTab === "api"
-        ? "Bắt API" : "Nhiệm vụ";
+        ? "Bắt API" : state.drawerTab === "audit"
+          ? "Nhật ký/Log + Rollback" : "Nhiệm vụ";
     }
+    if (state.drawerTab === "audit") loadAuditLog().catch(() => {});
     renderChrome();
   }
   function toggleDrawer(tab) {
@@ -1071,10 +1091,434 @@
     if (state.taskHistory.length > 10) state.taskHistory.pop();
     renderChrome();
   }
+  // ---------- 0.79 Nhật ký/Log + rollback theo tác vụ ----------
+  // Log lưu bền chrome.storage.local có giới hạn (500 dòng/60 tác
+  // vụ/~1,5MB ký tự), che nhạy cảm trước khi lưu (audit.js). Rollback
+  // chỉ Cuối năm (quyển/tham số có trạng thái trước + thao tác ngược
+  // xác định); chức năng khác ghi rõ lý do không rollback được.
+  let auditSaveTimer = null;
+  function auditStorage() {
+    return (typeof chrome !== "undefined" && chrome.storage &&
+      chrome.storage.local) ? chrome.storage.local : null;
+  }
+  function saveAuditLog() {
+    state.auditEntries = trimAuditEntries(state.auditEntries);
+    state.auditTasks = trimAuditTasks(state.auditTasks);
+    const store = auditStorage();
+    if (!store) return;
+    if (auditSaveTimer) clearTimeout(auditSaveTimer);
+    auditSaveTimer = setTimeout(() => {
+      auditSaveTimer = null;
+      try {
+        const done = store.set({ [AUDIT_STORAGE_KEY]: {
+          entries: state.auditEntries, tasks: state.auditTasks } });
+        if (done && done.catch) done.catch(() => {});
+      } catch (_) { /* log là phụ, không phá luồng chính */ }
+    }, 250);
+  }
+  async function loadAuditLog() {
+    if (state.auditLoaded) { renderAudit(); return; }
+    state.auditLoaded = true;
+    const store = auditStorage();
+    if (store) {
+      try {
+        const saved = await store.get(AUDIT_STORAGE_KEY);
+        const data = saved && saved[AUDIT_STORAGE_KEY];
+        if (data) {
+          // Gộp log đã lưu với log phát sinh trước khi nạp xong.
+          const seen = new Set(state.auditEntries.map((e) => e.id));
+          state.auditEntries = trimAuditEntries(
+            (data.entries || []).filter((e) => e && !seen.has(e.id))
+              .concat(state.auditEntries));
+          const taskSeen = new Set(state.auditTasks.map((t) => t.id));
+          state.auditTasks = trimAuditTasks(
+            (data.tasks || []).filter((t) => t && !taskSeen.has(t.id))
+              .concat(state.auditTasks));
+        }
+      } catch (_) { /* chưa có log lưu */ }
+    }
+    renderAudit();
+  }
+  function auditTaskIdFor(feature) {
+    return state.auditCurrentTask[feature] || "";
+  }
+  function addAudit(input) {
+    const entry = createAuditEntry(Object.assign({
+      taskId: auditTaskIdFor((input && input.feature) || ""),
+    }, input || {}));
+    state.auditEntries.push(entry);
+    saveAuditLog();
+    renderAudit();
+    return entry;
+  }
+  function startAuditTask(feature, title, detail) {
+    const task = {
+      id: "task-" + Date.now().toString(36) + "-" +
+        Math.random().toString(36).slice(2, 7),
+      feature, title: title || AUDIT_FEATURES[feature] || feature,
+      detail: sanitizeAuditText(detail || "", 500),
+      startedAt: new Date().toISOString(), finishedAt: "",
+      status: "running", rollbackItems: [], rollbackStatus: "",
+    };
+    state.auditTasks.push(task);
+    state.auditCurrentTask[feature] = task.id;
+    addAudit({ feature, kind: "action", taskId: task.id,
+      label: "Bắt đầu tác vụ: " + task.title, detail: task.detail,
+      ok: null });
+    saveAuditLog(); renderAudit();
+    return task;
+  }
+  function finishAuditTask(feature, status, detail) {
+    const id = auditTaskIdFor(feature);
+    const task = state.auditTasks.find((t) => t.id === id);
+    if (!task) return null;
+    task.status = status || "done";
+    task.finishedAt = new Date().toISOString();
+    if (detail) task.detail = sanitizeAuditText(detail, 500);
+    addAudit({ feature, kind: "action", taskId: task.id,
+      label: "Kết thúc tác vụ: " + task.title + " (" + task.status + ")",
+      detail: task.detail, ok: task.status !== "error" });
+    delete state.auditCurrentTask[feature];
+    saveAuditLog(); renderAudit();
+    return task;
+  }
+  function recordRollbackItem(feature, item) {
+    let taskId = auditTaskIdFor(feature);
+    if (!taskId) {
+      taskId = startAuditTask(feature,
+        AUDIT_FEATURES[feature] || feature).id;
+    }
+    const task = state.auditTasks.find((t) => t.id === taskId);
+    if (!task) return null;
+    const entry = Object.assign({}, item, {
+      key: item.key || (feature + "-" + (task.rollbackItems.length + 1)),
+      feature: item.feature || feature,
+      canRollback: !!item.canRollback,
+      reason: item.canRollback ? "" :
+        (item.reason || auditRollbackReason(item.feature || feature)),
+      at: item.at || new Date().toISOString(),
+      rolledBack: !!item.rolledBack,
+    });
+    const idx = task.rollbackItems.findIndex((i) => i.key === entry.key);
+    if (idx >= 0) {
+      entry.rolledBack = task.rollbackItems[idx].rolledBack;
+      task.rollbackItems[idx] = entry;
+    } else task.rollbackItems.push(entry);
+    addAudit({ feature: entry.feature, kind: "action", taskId,
+      label: "Đã ghi dữ liệu: " + entry.label,
+      detail: entry.canRollback
+        ? "Rollback được (có trạng thái trước)."
+        : "Không rollback tự động: " + entry.reason, ok: true });
+    saveAuditLog(); renderAudit();
+    return entry;
+  }
+  // Gọi fetch có ghi log request/response đã che nhạy cảm.
+  async function auditFetch(feature, label, url, init) {
+    const started = Date.now();
+    const method = String((init && init.method) || "GET").toUpperCase();
+    try {
+      const response = await fetch(url, init || {});
+      const text = await response.text();
+      addAudit({ feature: state.auditFeatureOverride || feature,
+        kind: state.auditFeatureOverride === "rollback"
+          ? "rollback" : "request",
+        label, method, url: String(url),
+        status: response.status, ok: response.ok,
+        durationMs: Date.now() - started,
+        requestBody: init && init.body ? String(init.body) : "",
+        responseBody: text });
+      return { response, text };
+    } catch (e) {
+      addAudit({ feature: state.auditFeatureOverride || feature,
+        kind: state.auditFeatureOverride === "rollback"
+          ? "rollback" : "request",
+        label, method, url: String(url), status: 0, ok: false,
+        durationMs: Date.now() - started,
+        requestBody: init && init.body ? String(init.body) : "",
+        detail: e && e.message ? e.message : String(e) });
+      throw e;
+    }
+  }
+  function filteredAuditEntries() {
+    return filterAuditEntries(state.auditEntries, state.auditFilter);
+  }
+  function downloadAuditLog() {
+    const entries = filteredAuditEntries();
+    if (!entries.length) return false;
+    const filename = auditLogFileName();
+    const text = auditEntriesCsv(entries);
+    try {
+      const done = chrome.runtime.sendMessage(
+        { type: DOWNLOAD_TYPE, filename, text });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* dự phòng bên dưới */ }
+    try {
+      const url = URL.createObjectURL(new Blob([text],
+        { type: "text/csv;charset=utf-8" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (_) { /* sidepanel đã nhận */ }
+    return true;
+  }
+  async function clearAuditLog() {
+    if (!window.confirm("Xóa toàn bộ Nhật ký/Log và danh sách tác vụ " +
+        "rollback đã lưu? Không khôi phục lại được.")) return false;
+    const n = state.auditEntries.length;
+    state.auditEntries = []; state.auditTasks = [];
+    state.auditDetailId = ""; state.auditRollbackTaskId = "";
+    state.auditRollbackSelected = new Set();
+    const store = auditStorage();
+    if (store) {
+      try { await store.remove(AUDIT_STORAGE_KEY); } catch (_) {}
+    }
+    addAudit({ feature: "system", kind: "system",
+      label: "Đã xóa Nhật ký/Log theo xác nhận người dùng",
+      detail: "Đã xóa " + n + " dòng log + tác vụ rollback đã lưu.",
+      ok: true });
+    renderAudit();
+    return true;
+  }
+  function renderAudit() {
+    if (!els.panel || !els.auditList) return;
+    const entries = filteredAuditEntries().slice().reverse();
+    if (els.auditCount) {
+      els.auditCount.textContent = entries.length + "/" +
+        state.auditEntries.length + " dòng · " +
+        state.auditTasks.length + " tác vụ (giữ tối đa " +
+        AUDIT_LIMITS.entries + " dòng/" + AUDIT_LIMITS.tasks +
+        " tác vụ, đã che token/cookie/mật khẩu/secret)";
+    }
+    els.auditList.innerHTML = entries.slice(0, 100).map((e) =>
+      '<button type="button" class="ttt-audit-row' +
+        (e.ok === false ? " ttt-audit-error" : "") +
+        '" data-audit-id="' + esc(e.id) + '" aria-label="Xem chi tiết log">' +
+        '<span class="ttt-audit-row-head">' + esc(e.at.slice(5, 19)
+          .replace("T", " ")) + " · " +
+          esc(AUDIT_FEATURES[e.feature] || e.feature) + " · " +
+          esc(e.kind) + (e.status !== null && e.status !== undefined
+            ? " · HTTP " + e.status : "") + "</span>" +
+        '<span class="ttt-audit-row-label">' +
+          esc(e.label || e.url || "") + "</span></button>").join("") ||
+      '<div class="ttt-empty">Chưa có log khớp bộ lọc. ' +
+      'Chạy một chức năng, request/response tự ghi tại đây.</div>';
+    const detail = state.auditEntries.find(
+      (e) => e.id === state.auditDetailId);
+    if (els.auditDetail) {
+      els.auditDetail.textContent = detail
+        ? auditEntryDetailText(detail) : "";
+      els.auditDetail.hidden = !detail;
+    }
+    if (els.auditDetailCopy) els.auditDetailCopy.disabled = !detail;
+    if (els.auditTasks) {
+      els.auditTasks.innerHTML = state.auditTasks.slice().reverse()
+        .slice(0, 30).map((task) => {
+          const sum = auditTaskRollbackSummary(task);
+          return '<div class="ttt-task-card ttt-audit-task">' +
+            '<div class="ttt-task-title">' + esc(task.title) + "</div>" +
+            '<div class="ttt-task-meta">' + esc(task.id) + " · " +
+              esc(task.startedAt.slice(0, 19).replace("T", " ")) +
+              " · " + esc(task.status) +
+              (task.detail ? " · " + esc(task.detail) : "") + "</div>" +
+            '<div class="ttt-task-meta">Mục đã ghi: ' + sum.total +
+              " · Rollback được: " + sum.canRollback +
+              " · Không rollback được: " + sum.cannotRollback + "</div>" +
+            (task.rollbackItems || []).map((item) =>
+              '<label class="ttt-audit-rollback-item">' +
+              '<input type="checkbox" data-rollback-item="' +
+                esc(task.id) + "|" + esc(item.key) + '"' +
+                (state.auditRollbackSelected.has(task.id + "|" + item.key)
+                  ? " checked" : "") +
+                (!item.canRollback || item.rolledBack || state.auditBusy
+                  ? " disabled" : "") + "> <span>" + esc(item.label) +
+                (item.rolledBack ? " — ĐÃ ROLLBACK"
+                  : item.canRollback ? ""
+                  : " — Không rollback được: " + esc(item.reason)) +
+                "</span></label>").join("") +
+            (sum.canRollback
+              ? '<button type="button" class="ttt-ghost-btn" ' +
+                'data-rollback-preview="' + esc(task.id) + '"' +
+                (state.auditBusy ? " disabled" : "") +
+                ">Xem trước rollback mục đã check</button>" : "") +
+            (state.auditRollbackTaskId === task.id
+              ? '<div class="ttt-audit-preview" id="ttt-audit-preview">' +
+                esc(auditRollbackPreviewText(task)) + "</div>" +
+                '<button type="button" class="ttt-primary-btn" ' +
+                'data-rollback-run="' + esc(task.id) + '"' +
+                (state.auditBusy ? " disabled" : "") +
+                ">Xác nhận rollback</button>" : "") +
+            "</div>";
+        }).join("") ||
+        '<div class="ttt-empty">Chưa có tác vụ ghi dữ liệu nào.</div>';
+    }
+    schedulePanelSnapshot();
+  }
+  function auditRollbackPreviewText(task) {
+    const selected = (task.rollbackItems || []).filter((i) =>
+      state.auditRollbackSelected.has(task.id + "|" + i.key));
+    if (!selected.length) {
+      return "Chưa check mục nào. Check từng mục rollback được ở trên " +
+        "rồi bấm Xem trước rollback.";
+    }
+    const steps = planYearEndRollback(selected);
+    return "Xem trước rollback " + selected.length + " mục, " +
+      steps.length + " bước (đọc lại kiểm chứng từng bước, khôi phục " +
+      "đơn vị gốc sau cùng):\n" +
+      steps.map((st, i) => (i + 1) + ". " + st.label).join("\n");
+  }
+  // Rollback Cuối năm: từng mục đã check, xem trước + xác nhận ở UI,
+  // kiểm trạng thái hiện tại khớp trạng thái sau chạy mới ghi (lệch
+  // thì bỏ qua báo xung đột, không ghi đè), đọc lại kiểm chứng,
+  // khôi phục đơn vị gốc, log từng bước kind=rollback.
+  async function rollbackYearEndTask(task) {
+    const selected = (task.rollbackItems || []).filter((i) =>
+      i.canRollback && !i.rolledBack &&
+      state.auditRollbackSelected.has(task.id + "|" + i.key));
+    if (!selected.length || state.auditBusy) return false;
+    const steps = planYearEndRollback(selected);
+    if (!window.confirm("Rollback " + selected.length + " mục (" +
+        steps.length + " bước)?\n" +
+        steps.map((st) => "- " + st.label).join("\n"))) return false;
+    state.auditBusy = true;
+    state.auditFeatureOverride = "rollback";
+    const rbTask = startAuditTask("rollback",
+      "Rollback tác vụ " + task.id, task.title);
+    const origin = window.location.origin;
+    let originUnit = "";
+    let allOk = true;
+    const unitResults = new Map();
+    try {
+      const originBooks = await loadYearEndBooks(yearEndFetch, origin);
+      originUnit = yearEndUnitCode(originBooks);
+      if (!originUnit) {
+        throw new Error("Chưa đọc được đơn vị gốc từ DVTT danh sách " +
+          "quyển, không rollback mù.");
+      }
+      const byUnit = new Map();
+      steps.forEach((st) => {
+        if (!byUnit.has(st.unitCode)) byUnit.set(st.unitCode, []);
+        byUnit.get(st.unitCode).push(st);
+      });
+      for (const [unitCode, unitSteps] of byUnit) {
+        let unitOk = true;
+        try {
+          await switchYearEndUnit(yearEndFetch, origin, unitCode);
+          let books = await loadYearEndBooks(yearEndFetch, origin);
+          const verify = verifyYearEndBooksUnit(books, unitCode);
+          if (!verify.ok) throw new Error(verify.reason);
+          for (const step of unitSteps) {
+            try {
+              if (step.type === "param") {
+                const params = await loadYearEndParams(
+                  yearEndFetch, origin, unitCode);
+                if (String(params[step.code]) !== String(step.from)) {
+                  throw new Error("Tham số " + step.code +
+                    " hiện là " + params[step.code] + ", không khớp " +
+                    "giá trị sau chạy " + step.from +
+                    " — xung đột, bỏ qua không ghi đè.");
+                }
+                await yearEndFetch(yearEndApiUrl(origin,
+                  "/web_his/suathamsodonvi",
+                  { url: [unitCode, step.to, step.code].join("```") }));
+                const after = await loadYearEndParams(
+                  yearEndFetch, origin, unitCode);
+                if (String(after[step.code]) !== String(step.to)) {
+                  throw new Error("Đọc lại tham số " + step.code +
+                    " chưa thấy " + step.to + ".");
+                }
+              } else {
+                const want = step.type === "deactivate-target"
+                  ? "0" : "1";
+                const current = books.find(
+                  (b) => b.maQuyen === step.book.maQuyen);
+                if (!current) {
+                  throw new Error("Không thấy quyển " +
+                    step.book.tenQuyen + " khi đọc lại, bỏ qua.");
+                }
+                if (current.trangThai !== want) {
+                  const updated = Object.assign({}, current,
+                    { trangThai: want });
+                  await yearEndFetch(yearEndApiUrl(origin,
+                    "/web_his/capnhatquyenbienlai_giaynghiom",
+                    { url: yearEndBookUrlValue(updated) }));
+                  books = await loadYearEndBooks(yearEndFetch, origin);
+                  const check = books.find(
+                    (b) => b.maQuyen === step.book.maQuyen);
+                  if (!check || check.trangThai !== want) {
+                    throw new Error("Đọc lại quyển " +
+                      step.book.tenQuyen + " chưa thấy TRANGTHAI=" +
+                      want + ".");
+                  }
+                }
+              }
+              addAudit({ feature: "rollback", kind: "rollback",
+                taskId: rbTask.id, label: "Rollback: " + step.label,
+                detail: "Đọc lại kiểm chứng đạt.", ok: true });
+            } catch (e) {
+              unitOk = false; allOk = false;
+              addAudit({ feature: "rollback", kind: "rollback",
+                taskId: rbTask.id, label: "Rollback lỗi: " + step.label,
+                detail: e && e.message ? e.message : String(e),
+                ok: false });
+            }
+          }
+        } catch (e) {
+          unitOk = false; allOk = false;
+          addAudit({ feature: "rollback", kind: "rollback",
+            taskId: rbTask.id,
+            label: "Rollback đơn vị " + unitCode + " lỗi",
+            detail: e && e.message ? e.message : String(e), ok: false });
+        }
+        unitResults.set(unitCode, unitOk);
+      }
+      selected.forEach((item) => {
+        if (unitResults.get(item.data && item.data.unitCode)) {
+          item.rolledBack = true;
+          state.auditRollbackSelected.delete(task.id + "|" + item.key);
+        }
+      });
+      task.rollbackStatus = allOk ? "rolled-back" : "rollback-partial";
+    } catch (e) {
+      allOk = false;
+      addAudit({ feature: "rollback", kind: "rollback",
+        taskId: rbTask.id, label: "Rollback dừng",
+        detail: e && e.message ? e.message : String(e), ok: false });
+    } finally {
+      if (originUnit) {
+        try {
+          await switchYearEndUnit(yearEndFetch, origin, originUnit);
+          addAudit({ feature: "rollback", kind: "rollback",
+            taskId: rbTask.id,
+            label: "Đã khôi phục đơn vị gốc " + originUnit, ok: true });
+        } catch (e) {
+          allOk = false;
+          addAudit({ feature: "rollback", kind: "rollback",
+            taskId: rbTask.id,
+            label: "Lỗi khôi phục đơn vị gốc " + originUnit,
+            detail: e && e.message ? e.message : String(e), ok: false });
+        }
+      }
+      state.auditFeatureOverride = "";
+      finishAuditTask("rollback", allOk ? "done" : "error",
+        "Rollback tác vụ " + task.id + ": " +
+        (allOk ? "thành công" : "có lỗi/xung đột, xem log rollback"));
+      state.auditBusy = false;
+      saveAuditLog(); renderAudit();
+      try { await loadYearEnd(); } catch (_) {}
+    }
+    return allOk;
+  }
   // 0.68: mọi chức năng có tiến trình Đang chạy x/tổng — Thành công,
   // Đã có (nếu có), Lỗi + nút Xuất file lỗi (CSV mở bằng Excel) gồm
   // dòng/mục lỗi + lý do từng dòng, ở section và trong Task Center.
   function startRun(feature, total) {
+    // Tác vụ có thể đã mở trước (thêm nhà SX ngầm trước Thêm hàng
+    // loạt): dùng lại cùng tác vụ, không tách log/rollback.
+    if (!auditTaskIdFor(feature)) {
+      startAuditTask(feature, AUDIT_FEATURES[feature] || feature,
+        "Tổng " + total + " mục");
+    }
     const run = createRunProgress(feature, total);
     run.running = true;
     run.startedAt = new Date().toISOString();
@@ -1107,6 +1551,8 @@
     run.done = Math.min(run.total,
       (run.success || 0) + (run.already || 0) + (run.failed || 0) +
       (run.remainingDone || 0));
+    finishAuditTask(feature, run.failed ? "error" : "done",
+      runProgressText(run));
     renderRunProgress();
     return run;
   }
@@ -1590,11 +2036,18 @@
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const res = await fetch(path, Object.assign(
-        { credentials: "include", signal: ctrl.signal }, init || {}));
-      const text = await res.text();
-      if (!res.ok) throw new Error("HIS trả HTTP " + res.status);
-      return text;
+      const feature = /hangsx|timkiemtennhasx/.test(path)
+        ? "manufacturer"
+        : /ngoaidm|dsnhomvattu|dsvattu/.test(path) ? "ngoaidm" : "dmdc";
+      const logged = await auditFetch(feature,
+        "API " + String((init && init.method) || "GET") + " " +
+          String(path).split("?")[0],
+        path, Object.assign(
+          { credentials: "include", signal: ctrl.signal }, init || {}));
+      if (!logged.response.ok) {
+        throw new Error("HIS trả HTTP " + logged.response.status);
+      }
+      return logged.text;
     } finally { clearTimeout(timer); }
   }
   async function dmdcExistingKeys() {
@@ -1729,6 +2182,10 @@
         if (!(await manufacturerExactCode(name))) still.push(name);
       }
       if (!still.length) {
+        missing.forEach((name) => recordRollbackItem(feature, {
+          feature: "manufacturer",
+          key: "manufacturer-" + manufacturerNormKey(name),
+          label: "Nhà sản xuất: " + name }));
         manufacturerMessage(feature,
           "Đã thêm ngầm nhà sản xuất: " + missing.join("; ") +
           ". Đang tiếp tục tại màn này…");
@@ -1963,7 +2420,11 @@
               throw new Error("Đã gọi thêm nhưng tải lại chưa thấy thuốc");
             }
             after.forEach((k) => existing.add(k));
-            ok++; dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Thành công (" +
+            ok++;
+            recordRollbackItem("dmdc", { key: "dmdc-" + key,
+              label: "[" + r.maThuoc + "] " + r.tenThuoc +
+                " · SĐK " + (r.soDangKy || "") });
+            dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Thành công (" +
               (r.loai === "YHCT" ? "YHCT" : "Tân dược") + ")");
           }
         } catch (e) {
@@ -2422,6 +2883,9 @@
             // nên không thấy trong danh sách vẫn tính theo API trả 0).
             try { await ngoaidmExistingKeys(); } catch (_) {}
             ok++;
+            recordRollbackItem("ngoaidm", { key: "ngoaidm-" + key,
+              label: "Dòng " + r.line + " " + r.tenVatTu +
+                " · Số giấy phép " + (r.soGiayPhep || "") });
             ngoaidmLog("Dòng " + r.line + " " + r.tenVatTu +
               " — Thành công");
           }
@@ -2586,6 +3050,11 @@
           '<div class="ttt-yearend-form">' +
             '<label class="ttt-yearend-field">Năm đích (*)' +
               '<input type="number" id="ttt-yearend-year" min="2000" max="2100" step="1" value="' + yearEndYearNow + '" aria-label="Năm đích tạo quyển"></label>' +
+            '<label class="ttt-yearend-field">Số chữ số phần đuôi (*)' +
+              '<select id="ttt-yearend-tail-digits" aria-label="Số chữ số phần đuôi quyển giấy nghỉ ốm">' +
+              '<option value="5">5 chữ số (1–99999)</option>' +
+              '<option value="6" selected>6 chữ số (1–999999)</option>' +
+              '</select></label>' +
           "</div>" +
           '<div class="ttt-bulk-preview" id="ttt-yearend-auto"></div>' +
           '<div class="ttt-tools">' +
@@ -2593,6 +3062,11 @@
               '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + "</span>" +
               '<input type="search" id="ttt-yearend-search" placeholder="Tìm mã/tên đơn vị (không dấu)" aria-label="Tìm mã hoặc tên đơn vị, không dấu" autocomplete="off">' +
             "</span>" +
+          "</div>" +
+          '<div class="ttt-route-filter" role="group" aria-label="Lọc theo tuyến">' +
+            '<button type="button" data-yearend-route="0">Tất cả</button>' +
+            '<button type="button" data-yearend-route="3">Tuyến 3</button>' +
+            '<button type="button" data-yearend-route="4">Tuyến 4</button>' +
           "</div>" +
           '<div class="ttt-select-bar">' +
             '<label class="ttt-check-all"><input type="checkbox" id="ttt-yearend-check-all" aria-label="Check all đơn vị đang hiện"> Check all</label>' +
@@ -2689,13 +3163,15 @@
           '<span class="ttt-rail-badge" id="ttt-task-badge" hidden>0</span></button>' +
         '<button type="button" class="ttt-rail-btn" id="ttt-rail-api" aria-label="Bắt API" title="Bắt API" aria-expanded="false" aria-controls="ttt-drawer">' +
           ICONS.activity + "<span>API</span></button>" +
-        '<div class="ttt-rail-version" id="ttt-rail-version" title="His L3 - VDH Tool 0.78">0.78</div>' +
+        '<button type="button" class="ttt-rail-btn" id="ttt-rail-audit" aria-label="Nhật ký Log và Rollback" title="Nhật ký/Log + Rollback" aria-expanded="false" aria-controls="ttt-drawer">' +
+          ICONS.book + "<span>Log</span></button>" +
+        '<div class="ttt-rail-version" id="ttt-rail-version" title="His L3 - VDH Tool 0.79">0.79</div>' +
       "</nav>" +
       '<div class="ttt-main">' +
         '<header class="ttt-context">' +
           '<div class="ttt-head-text">' +
             '<div class="ttt-unit" id="ttt-unit">Đang đọc tên đơn vị…</div>' +
-            '<div class="ttt-screen"><span class="ttt-title">His L3 - VDH Tool 0.78</span> · <span id="ttt-screen">' +
+            '<div class="ttt-screen"><span class="ttt-title">His L3 - VDH Tool 0.79</span> · <span id="ttt-screen">' +
               esc(screenLabel(pageKind)) + "</span></div>" +
           "</div>" +
           '<span class="ttt-head-actions">' +
@@ -2755,6 +3231,7 @@
         '<div class="ttt-drawer-tabs" role="tablist" aria-label="Nhiệm vụ hoặc Bắt API">' +
           '<button type="button" class="ttt-drawer-tab" id="ttt-tab-tasks" role="tab" aria-selected="true" aria-controls="ttt-drawer-tasks">Đợt chạy</button>' +
           '<button type="button" class="ttt-drawer-tab" id="ttt-tab-api" role="tab" aria-selected="false" aria-controls="ttt-drawer-api">Bắt API</button>' +
+          '<button type="button" class="ttt-drawer-tab" id="ttt-tab-audit" role="tab" aria-selected="false" aria-controls="ttt-drawer-audit">Nhật ký</button>' +
         "</div>" +
         '<div class="ttt-drawer-body">' +
           '<div id="ttt-drawer-tasks" role="tabpanel" aria-labelledby="ttt-tab-tasks">' +
@@ -2802,6 +3279,39 @@
                 '<button type="button" class="ttt-diagnostics-copy" id="ttt-api-capture-copy" title="Sao chép chẩn đoán Bắt API" aria-label="Sao chép chẩn đoán Bắt API" disabled>' + ICONS.copy + '</button>' +
                 '<pre class="ttt-diagnostics" id="ttt-api-capture-diagnostics"></pre>' +
               "</div>" +
+            "</section>" +
+          "</div>" +
+          '<div id="ttt-drawer-audit" role="tabpanel" aria-labelledby="ttt-tab-audit" hidden>' +
+            '<section class="ttt-audit" aria-label="Nhật ký Log request response và rollback">' +
+              '<div class="ttt-audit-tools">' +
+                '<input type="search" id="ttt-audit-search" placeholder="Tìm log (endpoint, thuốc, lỗi…)" aria-label="Tìm trong Nhật ký Log" autocomplete="off">' +
+                '<select id="ttt-audit-feature" aria-label="Lọc log theo chức năng">' +
+                  '<option value="all">Mọi chức năng</option>' +
+                  Object.entries(AUDIT_FEATURES).map(([k, v]) =>
+                    '<option value="' + k + '">' + v + "</option>").join("") +
+                "</select>" +
+                '<select id="ttt-audit-kind" aria-label="Lọc log theo loại">' +
+                  '<option value="all">Mọi loại</option>' +
+                  '<option value="request">Request/response</option>' +
+                  '<option value="action">Tác vụ</option>' +
+                  '<option value="rollback">Rollback</option>' +
+                  '<option value="system">Hệ thống</option></select>' +
+                '<select id="ttt-audit-result" aria-label="Lọc log theo kết quả">' +
+                  '<option value="all">Mọi kết quả</option>' +
+                  '<option value="ok">Thành công</option>' +
+                  '<option value="error">Lỗi</option></select>' +
+              "</div>" +
+              '<div class="ttt-audit-actions">' +
+                '<button type="button" class="ttt-ghost-btn" id="ttt-audit-export">' + ICONS.download + "<span>Xuất log</span></button>" +
+                '<button type="button" class="ttt-ghost-btn" id="ttt-audit-copy">' + ICONS.copy + "<span>Copy log đã lọc</span></button>" +
+                '<button type="button" class="ttt-ghost-btn" id="ttt-audit-clear">Xóa log</button>' +
+              "</div>" +
+              '<div class="ttt-api-count" id="ttt-audit-count"></div>' +
+              '<div class="ttt-audit-list" id="ttt-audit-list" role="list" aria-label="Danh sách dòng log"></div>' +
+              '<div class="ttt-diagnostics-frame"><button type="button" class="ttt-diagnostics-copy" id="ttt-audit-detail-copy" title="Sao chép chi tiết log" aria-label="Sao chép chi tiết log" disabled>' + ICONS.copy + '</button>' +
+              '<pre class="ttt-diagnostics" id="ttt-audit-detail" hidden></pre></div>' +
+              '<div class="ttt-task-title">Tác vụ + Rollback</div>' +
+              '<div id="ttt-audit-tasks"></div>' +
             "</section>" +
           "</div>" +
         "</div>" +
@@ -2902,6 +3412,7 @@
       yearEndCheckAll: panel.querySelector("#ttt-yearend-check-all"),
       yearEndSelectedInfo: panel.querySelector("#ttt-yearend-selected-info"),
       yearEndUnits: panel.querySelector("#ttt-yearend-units"),
+      yearEndRouteBtns: panel.querySelectorAll("[data-yearend-route]"),
       yearEndLoad: panel.querySelector("#ttt-yearend-load"),
       yearEndPreview: panel.querySelector("#ttt-yearend-preview"),
       yearEndProgress: panel.querySelector("#ttt-yearend-progress"),
@@ -2915,6 +3426,16 @@
       yearEndRetry: panel.querySelector("#ttt-yearend-retry"),
       yearEndDone: panel.querySelector("#ttt-yearend-done"),
       yearEndSummary: panel.querySelector("#ttt-yearend-summary"),
+      yearEndTailDigits: panel.querySelector("#ttt-yearend-tail-digits"),
+      auditList: panel.querySelector("#ttt-audit-list"),
+      auditCount: panel.querySelector("#ttt-audit-count"),
+      auditDetail: panel.querySelector("#ttt-audit-detail"),
+      auditDetailCopy: panel.querySelector("#ttt-audit-detail-copy"),
+      auditTasks: panel.querySelector("#ttt-audit-tasks"),
+      auditSearch: panel.querySelector("#ttt-audit-search"),
+      auditFeature: panel.querySelector("#ttt-audit-feature"),
+      auditKind: panel.querySelector("#ttt-audit-kind"),
+      auditResult: panel.querySelector("#ttt-audit-result"),
     };
     panel.querySelector("#ttt-close").addEventListener("click", () => {
       try {
@@ -2962,6 +3483,61 @@
       () => setDrawerTab("tasks"));
     panel.querySelector("#ttt-tab-api").addEventListener("click",
       () => setDrawerTab("api"));
+    panel.querySelector("#ttt-rail-audit").addEventListener("click",
+      () => toggleDrawer("audit"));
+    panel.querySelector("#ttt-tab-audit").addEventListener("click",
+      () => setDrawerTab("audit"));
+    if (els.auditSearch) els.auditSearch.addEventListener("input", () => {
+      state.auditFilter.query = els.auditSearch.value; renderAudit();
+    });
+    for (const [el, key] of [[els.auditFeature, "feature"],
+        [els.auditKind, "kind"], [els.auditResult, "result"]]) {
+      if (el) el.addEventListener("change", () => {
+        state.auditFilter[key] = el.value; renderAudit();
+      });
+    }
+    panel.querySelector("#ttt-audit-export").addEventListener("click",
+      () => downloadAuditLog());
+    panel.querySelector("#ttt-audit-copy").addEventListener("click",
+      (e) => copyDiagnosticsText(
+        filteredAuditEntries().map(auditEntryDetailText).join("\n---\n"),
+        e.currentTarget));
+    panel.querySelector("#ttt-audit-clear").addEventListener("click",
+      () => { clearAuditLog().catch(() => {}); });
+    if (els.auditDetailCopy) els.auditDetailCopy.addEventListener(
+      "click", (e) => copyDiagnosticsText(
+        els.auditDetail ? els.auditDetail.textContent : "",
+        e.currentTarget));
+    if (els.auditList) els.auditList.addEventListener("click", (e) => {
+      const row = e.target.closest("[data-audit-id]");
+      if (!row) return;
+      state.auditDetailId = row.getAttribute("data-audit-id");
+      renderAudit();
+    });
+    if (els.auditTasks) {
+      els.auditTasks.addEventListener("change", (e) => {
+        const box = e.target.closest("[data-rollback-item]");
+        if (!box) return;
+        const key = box.getAttribute("data-rollback-item");
+        if (box.checked) state.auditRollbackSelected.add(key);
+        else state.auditRollbackSelected.delete(key);
+        renderAudit();
+      });
+      els.auditTasks.addEventListener("click", (e) => {
+        const preview = e.target.closest("[data-rollback-preview]");
+        if (preview) {
+          state.auditRollbackTaskId =
+            preview.getAttribute("data-rollback-preview");
+          renderAudit(); return;
+        }
+        const runBtn = e.target.closest("[data-rollback-run]");
+        if (runBtn) {
+          const task = state.auditTasks.find(
+            (t) => t.id === runBtn.getAttribute("data-rollback-run"));
+          if (task) rollbackYearEndTask(task).catch(() => {});
+        }
+      });
+    }
     els.apiFilter.addEventListener("input", () => {
       state.apiFilter = els.apiFilter.value;
       renderApiCaptureDiagnostics();
@@ -3140,12 +3716,19 @@
       }
       loadYearEnd().catch(() => {});
     });
-    for (const field of [els.yearEndYear]) {
+    for (const field of [els.yearEndYear, els.yearEndTailDigits]
+      .filter(Boolean)) {
       field.addEventListener("input", () => renderYearEndPreview());
       field.addEventListener("change", () => renderYearEndPreview());
     }
     els.yearEndSearch.addEventListener("input", () => {
       renderYearEndUnits();
+    });
+    els.yearEndRouteBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.yearEndRoute = Number(btn.dataset.yearendRoute) || 0;
+        renderYearEndUnits();
+      });
     });
     els.yearEndCheckAll.addEventListener("change", () => {
       state.yearEndSelected = applyYearEndCheckAll(
@@ -3201,7 +3784,7 @@
           err && err.message ? err.message : String(err), true));
     });
     panel.querySelector("#ttt-task-copy").addEventListener("click", (e) => {
-      const lines = ["His L3 - VDH Tool 0.78 — tổng kết đợt chạy",
+      const lines = ["His L3 - VDH Tool 0.79 — tổng kết đợt chạy",
         els.taskStaffMeta.textContent, els.taskDrugMeta.textContent,
         els.taskYearEndMeta.textContent].concat(state.taskHistory);
       copyDiagnosticsText(lines.join("\n"), e.currentTarget).catch(() => {});
@@ -3265,8 +3848,8 @@
     const railVersion = els.panel.querySelector("#ttt-rail-version");
     if (!result || result.status !== "update") {
       if (railVersion) {
-        railVersion.textContent = "0.78";
-        railVersion.title = "His L3 - VDH Tool 0.78";
+        railVersion.textContent = "0.79";
+        railVersion.title = "His L3 - VDH Tool 0.79";
       }
       els.updateBox.hidden = true;
       els.updateDetails.hidden = true;
@@ -5112,6 +5695,11 @@
           failed: baseFailed + (failed || 0),
           current: row.tenThuoc1 + " ↔ " + row.tenThuoc2 });
         state.addSucceededKeys.add(pairRowKey(row));
+        recordRollbackItem("interaction", {
+          key: "interaction-" + pairRowKey(row),
+          label: "BYT " + row.sttByt + ": " + row.tenThuoc1 +
+            " (mã VT " + row.maVt1 + ") ↔ " + row.tenThuoc2 +
+            " (mã VT " + row.maVt2 + ")" });
         state.addSuccess = baseSuccess + ok;
         state.addFailed = baseFailed + (failed || 0);
         state.addTotal = totalAll;
@@ -6292,8 +6880,9 @@
     attempts.push("dự phòng API reset_matkhau theo MA_NHANVIEN/MA_PHONGBAN");
     let response;
     try {
-      response = await fetch(new URL(path, window.location.href).href,
-        { method: "GET", credentials: "include" });
+      response = (await auditFetch("staff",
+        "API reset_matkhau", new URL(path, window.location.href).href,
+        { method: "GET", credentials: "include" })).response;
     } catch (e) {
       const err = new Error("API dự phòng reset_matkhau lỗi mạng: " +
         (e && e.message ? e.message : String(e)));
@@ -6492,6 +7081,10 @@
             break;
           }
           ok++;
+          recordRollbackItem("staff", {
+            key: "staff-" + (employee.id || employee.username || ok),
+            label: "[" + (employee.username || "") + "] [" +
+              (employee.name || "") + "] Reset mật khẩu" });
           updateRun("staff", { success: ok, failed: state.staffFailed,
             current: employee.username + " — " + employee.name });
           state.staffSelectedKeys.delete(employee.key);
@@ -6571,6 +7164,12 @@
     }).then(async (response) => {
       if (timer) clearTimeout(timer);
       const text = await response.text();
+      addAudit({ feature: state.auditFeatureOverride || "yearend",
+        kind: state.auditFeatureOverride === "rollback"
+          ? "rollback" : "request",
+        label: "API Cuối năm " + String(url).split("?")[0],
+        method: "GET", url: String(url), status: response.status,
+        ok: response.ok, responseBody: text.slice(0, 1000) });
       state.gridCaptures.push({
         url, method: "GET", body: "", contentType: "",
         status: response.status, responseText: text.slice(0, 4000000),
@@ -6585,6 +7184,13 @@
     }).catch((e) => {
       if (timer) clearTimeout(timer);
       const timedOut = e && e.name === "AbortError";
+      addAudit({ feature: state.auditFeatureOverride || "yearend",
+        kind: state.auditFeatureOverride === "rollback"
+          ? "rollback" : "request",
+        label: "API Cuối năm lỗi " + String(url).split("?")[0],
+        method: "GET", url: String(url), status: 0, ok: false,
+        detail: timedOut ? "Timeout 15 giây"
+          : (e && e.message ? e.message : String(e)) });
       state.gridCaptures.push({
         url, method: "GET", body: "", contentType: "",
         status: 0, responseText: timedOut
@@ -6630,22 +7236,38 @@
       ? globalThis.YEAR_END_UNITS : [];
   }
   function yearEndTemplateInput() {
+    // 0.79: Số chữ số phần đuôi chọn 5 hoặc 6, mặc định 6.
+    // 5 -> 1–99999, 6 -> 1–999999; bắt đầu/hiện tại cố định 1.
+    const digits = els.yearEndTailDigits &&
+      els.yearEndTailDigits.value === "5" ? "5" : "6";
     return {
       targetYear: els.yearEndYear ? els.yearEndYear.value : "",
-      // Số cố định ngầm 6/1/999999/1, panel không có ô nhập.
-      soChuSoSau: "6", soBatDau: "1", soKetThuc: "999999",
+      soChuSoSau: digits, soBatDau: "1",
+      soKetThuc: digits === "5" ? "99999" : "999999",
       soHienTai: "1",
     };
   }
-  // Danh sách 95 đơn vị: khung chỉ hiện đúng 5 hàng, thanh cuộn
+  // Danh sách 103 đơn vị: khung chỉ hiện đúng 5 hàng, thanh cuộn
   // riêng trong khung (panel.css); check lẻ từng đơn vị,
   // Check all theo tập đang hiện (indeterminate khi chọn một phần),
-  // hiện đã chọn x/95.
+  // hiện đã chọn x/103.
   function renderYearEndUnits() {
     if (!els.yearEndUnits) return;
     const units = yearEndUnits();
     state.yearEndFiltered = filterYearEndUnits(
-      units, els.yearEndSearch ? els.yearEndSearch.value : "");
+      units, els.yearEndSearch ? els.yearEndSearch.value : "",
+      state.yearEndRoute);
+    const routeCount = (r) => units.filter(
+      (u) => Number(u.tuyen_bv) === r).length;
+    els.yearEndRouteBtns.forEach((btn) => {
+      const r = Number(btn.dataset.yearendRoute) || 0;
+      btn.textContent = (r ? "Tuyến " + r : "Tất cả") + " (" +
+        (r ? routeCount(r) : units.length) + ")";
+      btn.classList.toggle("ttt-route-active",
+        r === state.yearEndRoute);
+      btn.setAttribute("aria-pressed",
+        r === state.yearEndRoute ? "true" : "false");
+    });
     els.yearEndUnits.innerHTML = state.yearEndFiltered.map((u) =>
       '<label class="ttt-yearend-unit" title="' +
         esc(u.ma) + " — " + esc(u.ten) + '">' +
@@ -6663,7 +7285,9 @@
     els.yearEndCheckAll.disabled = state.yearEndRunning ||
       !state.yearEndFiltered.length;
     els.yearEndSelectedInfo.textContent = "Đã chọn " +
-      state.yearEndSelected.size + "/" + units.length;
+      state.yearEndSelected.size + "/" + units.length +
+      " · Đang hiện " + state.yearEndFiltered.length +
+      (state.yearEndRoute ? " (Tuyến " + state.yearEndRoute + ")" : "");
     renderYearEndPreview();
     renderChrome();
   }
@@ -6829,7 +7453,13 @@
     updateYearEndRunButtons();
     renderYearEndUnits();
     yearEndLogLine("Bắt đầu tạo quyển hàng loạt " + selected.length +
-      " đơn vị, năm đích " + t.targetYear + "…");
+      " đơn vị, năm đích " + t.targetYear + ", " + t.soChuSoSau +
+      " chữ số phần đuôi (" + t.soBatDau + "–" + t.soKetThuc + ")…");
+    addAudit({ feature: "yearend", kind: "action",
+      label: "Chọn Số chữ số phần đuôi: " + t.soChuSoSau +
+        " (" + t.soBatDau + "–" + t.soKetThuc + ")",
+      detail: selected.length + " đơn vị, năm đích " + t.targetYear,
+      ok: null });
     setYearEndMessage("Đang chạy " + selected.length +
       " đơn vị, xem nhật ký bên dưới…");
     try {
@@ -6839,6 +7469,7 @@
         today: yearEndTodayText(), log: yearEndLogLine,
         isPaused: () => state.yearEndPaused,
         isStopped: () => state.yearEndStopped,
+        onRollbackItem: (item) => recordRollbackItem("yearend", item),
         onProgress: (counts) => {
           updateRun("yearend", { success: counts.success || 0,
             already: counts.already || 0, failed: counts.failed || 0,
@@ -6915,6 +7546,7 @@
     // 0.62: tự động chỉ chạy khi Side Panel đang mở/kết nối; chưa mở
     // thì hoãn (autoDeferred) tới khi sidepanel kết nối.
     buildPanel();
+    loadAuditLog().catch(() => {});
     installHisNativeAddManufacturerGuard();
     restoreNavState();
     if (pageKind !== "dmdc") restoreDmdcSession();
@@ -6948,7 +7580,7 @@
         }
       }, 500);
     }
-    // Danh sách 95 đơn vị hiện ngay từ dữ liệu nhúng, trước mọi API.
+    // Danh sách 103 đơn vị hiện ngay từ dữ liệu nhúng, trước mọi API.
     renderYearEndUnits();
     renderDrugProgress();
     // 0.77: form nhà sản xuất chỉ chạy trong iframe ngầm ẩn; không
@@ -7008,7 +7640,7 @@
       return;
     }
     if (pageKind === "yearend") {
-      // Vào chức năng là tự đọc đơn vị gốc, hiện danh sách 95 đơn vị
+      // Vào chức năng là tự đọc đơn vị gốc, hiện danh sách 103 đơn vị
       // + xem trước; xác nhận một lần mới chạy hàng loạt.
       refreshUnitName(12).then((name) => {
         if (!name && els.unit) els.unit.textContent = "Chưa đọc được tên đơn vị";
