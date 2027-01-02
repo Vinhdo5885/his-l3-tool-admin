@@ -2,7 +2,7 @@
   "name": "His L3 - VDH Tool",
   "notes": "Bản 0.79.1: Đồng bộ 118 đơn vị sống (/web_his/thietlapdonvi); Thêm/Sửa Tham số đơn vị hàng loạt + Rollback bền; Nhân viên đặt mật khẩu tùy chỉnh (mặc định Vnpt@năm, trống = His@2016) + đổi đơn vị nhanh; Thêm GCS-GCT-GNO (tự thêm tham số 86237/869994 nếu đơn vị thiếu); Tra cứu BN liên đơn vị chính xác (Ngoại trú + Nội trú + BA Ngoại trú, ngày vào/ra viện); Thông báo toàn tỉnh 118 đơn vị (vô hiệu lực TB cũ n-1, ghi đè tại 74066); Fix DMDC SYT, Ngoài DM BHYT, Side Panel tự gắn & gõ Telex tiếng Việt; kèm bản Userscript cho iPhone Safari.",
   "releasedAt": "2027-01-02",
-  "sha256": "887117481b1300ae454f48b5b619886a3c0d10c1dc4868e2fef59845f60bafbb",
+  "sha256": "c2bf7c16942de6c02e4097352b3e11212aa9b19bb9fc3ef73d24f3b59d6695c7",
   "version": "0.79.0",
   "zipUrl": "https://github.com/Vinhdo5885/his-l3-tool-admin/releases/latest/download/His-L3-VDH-Tool-Chrome.zip"
 }

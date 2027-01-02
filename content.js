@@ -1876,6 +1876,16 @@
     } else if (state.yearEndStep === 2) {
       summary = "Xem trước " + fmt(state.yearEndSelected.size) +
         " đơn vị · năm " + (els.yearEndYear ? els.yearEndYear.value : "");
+    } else if (state.activeModule === "patientSearch") {
+      summary = state.psRunning
+        ? "Đang tra cứu bệnh nhân…"
+        : (state.psResults && state.psResults.length
+          ? "Tìm thấy " + fmt(state.psResults.length) + " lượt"
+          : "Tra cứu BN liên đơn vị");
+    } else if (state.activeModule === "notice") {
+      summary = state.noticeRunning
+        ? "Đang xử lý thông báo…"
+        : ("Hiệu lực: " + fmt((state.noticeActiveList || []).length) + " thông báo");
     } else {
       summary = "Đã chọn " + fmt(state.yearEndSelected.size) + "/" +
         fmt(yearEndUnits().length) + " đơn vị";

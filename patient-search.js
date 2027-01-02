@@ -16,6 +16,7 @@ const PS_NAME_PATH = "/web_his/mayte_theohotenbenhnhan";
 const PS_HISTORY_PATH = "/web_his/danhsachlichsukham";
 const PS_RECEPTION_PATH = "/web_his/dstn_theongay";
 const PS_INPATIENT_PATH = "/web_his/hienthithongtinbenhnhannoitru_theongay";
+const PS_OUTPATIENT_DETAIL_PATH = "/web_his/ktbk_thongtinhanhchinh";
 const PS_API_TIMEOUT_MS = 15000;
 
 const psText = (v) => String(v === null || v === undefined ? "" : v).trim();
@@ -217,6 +218,7 @@ function psFormatResultFromReception(row, unitNameMap, inpatientRow) {
     trangThai,
     dangKham,
     idTiepNhan: psText(row.ID_TIEPNHAN),
+    soVaoVien: psText(row.SOVAOVIEN),
     soBenhAn: inpatientRow ? psText(inpatientRow.SOBENHAN) : "",
   };
 }
@@ -466,6 +468,34 @@ async function psEnrichVisitsByPatientIds(options) {
   return results;
 }
 
+async function psEnrichOutpatientDischargeTime(fetchFn, origin, results, timeoutMs) {
+  const targets = (results || []).filter((r) =>
+    r && !r.dangKham && !psText(r.ngayRa) && psText(r.soVaoVien) && psText(r.maDonVi)
+  );
+  if (!targets.length) return results;
+  const batchSize = 5;
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const chunk = targets.slice(i, i + batchSize);
+    await Promise.all(chunk.map(async (item) => {
+      try {
+        const url = origin + PS_OUTPATIENT_DETAIL_PATH +
+          "?dvtt=" + encodeURIComponent(item.maDonVi) +
+          "&sophieu=&sovaovien=" + encodeURIComponent(item.soVaoVien);
+        const detail = await psFetchJson(fetchFn, url, timeoutMs);
+        if (!detail || typeof detail !== "object") return;
+        const gioRa = psText(detail.GIO_HOANTATKHAMBENH) ||
+          psText(detail.GIOTHANHTOAN) ||
+          psText(detail.GIO_KHAMBENH);
+        if (gioRa) {
+          const datePart = psText(item.ngayTiepNhan).split(/\s+/)[0] || "";
+          item.ngayRa = datePart ? (datePart + " " + gioRa) : gioRa;
+        }
+      } catch (_) {}
+    }));
+  }
+  return results;
+}
+
 function psSortResults(results) {
   return (results || []).slice().sort((a, b) => {
     if (a.dangKham !== b.dangKham) return a.dangKham ? -1 : 1;
@@ -586,6 +616,7 @@ async function searchPatientAcrossUnits(options) {
         onProgress({ phase: "scan", done, total: scanUnits.length, found: raw.length });
       }
     }
+    await psEnrichOutpatientDischargeTime(fetchFn, origin, raw, timeoutMs);
     return { results: psSortResults(raw), searchedPatients: patients.length, stopped: isStopped(), note: "" };
   }
 
@@ -665,6 +696,7 @@ async function searchPatientAcrossUnits(options) {
         found: results.length,
       });
     }
+    await psEnrichOutpatientDischargeTime(fetchFn, origin, results, timeoutMs);
     return {
       results: psSortResults(results),
       searchedUnits: done,
@@ -733,10 +765,11 @@ async function searchPatientAcrossUnits(options) {
     const enriched = await psEnrichVisitsByPatientIds({
       fetchFn, origin, patientIds: Array.from(foundPatientIds),
       fromDate: range.fromDate, toDate: range.toDate,
-      currentUnit, onlyOtherUnits, unitNameMap, timeoutMs, onProgress, isStopped,
+      currentUnit, targetUnit, onlyOtherUnits, unitNameMap, timeoutMs, onProgress, isStopped,
     });
     if (enriched.length) finalResults = enriched;
   }
+  await psEnrichOutpatientDischargeTime(fetchFn, origin, finalResults, timeoutMs);
   return {
     results: psSortResults(finalResults),
     searchedUnits: done,
