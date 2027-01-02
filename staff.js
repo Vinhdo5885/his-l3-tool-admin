@@ -971,6 +971,81 @@ function apiCaptureDiagnosticsText(captures) {
   });
 }
 
+// MD5 thuần JS (RFC 1321, UTF-8) khớp $.md5 của HIS cho POST /web_his/doimatkhauthanhvien.
+const STAFF_DEFAULT_RESET_PW = "His@2016";
+function staffMd5(input) {
+  const bytes = new TextEncoder().encode(String(input === null || input === undefined ? "" : input));
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 8) >>> 6) * 64 + 64;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(padLen - 8, bitLen >>> 0, true);
+  dv.setUint32(padLen - 4, Math.floor(bitLen / 0x100000000) >>> 0, true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  for (let off = 0; off < padLen; off += 64) {
+    const M = new Uint32Array(16);
+    for (let j = 0; j < 16; j++) M[j] = dv.getUint32(off + j * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | ((~B) & D); g = i; }
+      else if (i < 32) { F = (D & B) | ((~D) & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | (~D)); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[g]) >>> 0;
+      A = D; D = C; C = B;
+      B = (B + ((F << s[i]) | (F >>> (32 - s[i])))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0;
+    c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  const hex = (n) => {
+    let out = "";
+    for (let i = 0; i < 4; i++) {
+      out += ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, "0");
+    }
+    return out;
+  };
+  return hex(a0) + hex(b0) + hex(c0) + hex(d0);
+}
+
+// Kiểm tra độ mạnh mật khẩu theo đúng rule /web_his/doimatkhau.
+function validateStaffCustomPassword(pw) {
+  const s = String(pw || "");
+  if (!s) return { ok: true, empty: true, errors: [] };
+  const errors = [];
+  if (s.length < 8) errors.push("tối thiểu 8 ký tự");
+  if (!/[a-z]/.test(s)) errors.push("có chữ thường");
+  if (!/[A-Z]/.test(s)) errors.push("có chữ hoa");
+  if (!/[0-9]/.test(s)) errors.push("có chữ số");
+  if (!/[^A-Za-z0-9]/.test(s)) errors.push("có ký tự đặc biệt");
+  if (s === STAFF_DEFAULT_RESET_PW) {
+    errors.push("phải khác mật khẩu mặc định HIS");
+  }
+  return { ok: !errors.length, empty: false, errors };
+}
+
+function staffChangePasswordBody(username, newPassword, oldPassword) {
+  const tendn = String(username || "").trim();
+  const oldPw = oldPassword !== undefined && oldPassword !== null
+    ? String(oldPassword) : STAFF_DEFAULT_RESET_PW;
+  return new URLSearchParams({
+    tendn,
+    matkhaucu: staffMd5(oldPw),
+    matkhaumoi: staffMd5(String(newPassword || "")),
+  }).toString();
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     staffNorm, isAdminAccount, staffKey, staffHeaderKind, mapStaffColumns,
@@ -981,6 +1056,7 @@ if (typeof module !== "undefined" && module.exports) {
     classifyResetDialog, isConfirmButtonLabel,
     sanitizeResetMessage, staffResetSuccessLogLine, staffResetErrorLogLine, staffResetApiUrl, withStaffFullParams,
     staffFullListCaptureRows, STAFF_FULL_DROP_PARAMS,
+    STAFF_DEFAULT_RESET_PW, staffMd5, validateStaffCustomPassword, staffChangePasswordBody,
     staffSuggestions, staffItemFromApiRow, dedupeStaff, expandStaffHeaders,
     validateStaffRows, STAFF_KNOWN_HEADERS,
     mergeStaffUsernames, staffPageInfo, finalizeStaff,
@@ -991,6 +1067,8 @@ if (typeof module !== "undefined" && module.exports) {
 Object.assign(globalThis, { staffStripAccents, staffNorm, isAdminAccount, staffKey, staffHeaderKind, mapStaffColumns, scoreStaffHeaders, parseStaffTable, STAFF_KNOWN_HEADERS, expandStaffHeaders, validateStaffRows, extractStaffFromTables, staffTableDiagnostics, staffDiagnosticsText, filterStaff, checkAllStaff, selectedStaff, countSelectedStaffIn, planReset, findStaffRowIndex, staffGridFilterPlan, findStaffBoundRowIndex,
     classifyResetDialog, isConfirmButtonLabel,
     sanitizeResetMessage, staffResetSuccessLogLine, staffResetErrorLogLine, staffResetApiUrl, withStaffFullParams,
-    staffFullListCaptureRows, STAFF_FULL_DROP_PARAMS, staffSuggestions, staffApiValueText, staffFlattenApiObject, staffItemFromApiRow, finalizeStaff, dedupeStaff, mergeStaffUsernames, staffPageInfo, staffApiMaskPath, staffApiObjectKeys, staffApiBodyKeys, staffApiFindRows, staffApiResponseSummary, staffApiDiagnosticsText, apiCaptureDiagnosticsText });
+    staffFullListCaptureRows, STAFF_FULL_DROP_PARAMS,
+    STAFF_DEFAULT_RESET_PW, staffMd5, validateStaffCustomPassword, staffChangePasswordBody,
+    staffSuggestions, staffApiValueText, staffFlattenApiObject, staffItemFromApiRow, finalizeStaff, dedupeStaff, mergeStaffUsernames, staffPageInfo, staffApiMaskPath, staffApiObjectKeys, staffApiBodyKeys, staffApiFindRows, staffApiResponseSummary, staffApiDiagnosticsText, apiCaptureDiagnosticsText });
 __hisL3Modules.staff = __hisL3ModuleVersion;
 })();

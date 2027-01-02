@@ -16,8 +16,19 @@ const YEAR_END_BOOKS_PATH = "/web_his/ds_quyenbienlai_giaynghiom_all";
 const YEAR_END_ADD_PATH = "/web_his/themquyenbienlai_giaynghiom";
 const YEAR_END_UPDATE_PATH = "/web_his/capnhatquyenbienlai_giaynghiom";
 const YEAR_END_PARAMS_PATH = "/web_his/danhsachthamsodonvi";
+const YEAR_END_PARAM_ADD_PATH = "/web_his/themthamsodonvi";
 const YEAR_END_PARAM_SAVE_PATH = "/web_his/suathamsodonvi";
+const YEAR_END_PARAM_NAMES = {
+  "86237": "Tiền tố seri giấy nghỉ ốm PL7",
+  "869994": "Áp dụng sử dụng quyển biên lai nghỉ ốm /dm_laigiaynghiom",
+};
 const YEAR_END_SWITCH_PATH = "/web_his/thaydoidonvi";
+const GCS_BOOKS_PATH = "/web_his/danhsach_quyenchungsinh";
+const GCS_ADD_PATH = "/web_his/themquyen_giaychungsinh";
+const GCS_UPDATE_PATH = "/web_his/capnhat_giaychungsinh";
+const GCT_BOOKS_PATH = "/web_his/dsQuyenChungTu";
+const GCT_ADD_PATH = "/web_his/themQuyenChungTu";
+const GCT_UPDATE_PATH = "/web_his/capNhatQuyenChungTu";
 // 0.61: mọi API có timeout, lật trang tham số có giới hạn cứng —
 // bản 0.57 fetch không timeout + lật tối đa 300 trang x 4 lần đọc
 // tham số/đơn vị nên kẹt im lặng >90 giây không nhật ký.
@@ -356,10 +367,16 @@ function planYearEndBook(input) {
   plan.targetBook = findYearEndTargetBook(books, unitCode, year, applied);
   plan.oldActive = books.filter((b) => b.trangThai === "1" &&
     (!plan.targetBook || b.maQuyen !== plan.targetBook.maQuyen));
+  const allowAddMissingParams = !!(input && input.allowAddMissingParams);
   for (const code of YEAR_END_PARAM_CODES) {
     const current = params[code];
     if (current === null || current === undefined) {
-      plan.paramsUnreadable.push(code);
+      if (allowAddMissingParams) {
+        plan.paramChanges.push(
+          { code, from: null, to: plan.paramValue, isNew: true });
+      } else {
+        plan.paramsUnreadable.push(code);
+      }
     } else if (yeText(current) !== plan.paramValue) {
       plan.paramChanges.push(
         { code, from: yeText(current), to: plan.paramValue });
@@ -415,20 +432,25 @@ function yearEndApiUrl(origin, path, query) {
   return base + path + (qs ? "?" + qs : "");
 }
 
-async function yearEndFetchText(fetchFn, url, stepLabel, timeoutMs) {
+async function yearEndFetchText(fetchFn, url, stepLabel, timeoutMs, fetchOpts) {
   const limit = Number(timeoutMs) > 0
     ? Number(timeoutMs) : YEAR_END_API_TIMEOUT_MS;
   let response;
+  let timer;
   try {
     response = await Promise.race([
-      Promise.resolve().then(() => fetchFn(url)),
-      new Promise((_, reject) => setTimeout(() => reject(new Error(
-        "quá " + Math.round(limit / 1000) +
-        " giây không phản hồi (timeout)")), limit)),
+      Promise.resolve().then(() => (fetchOpts ? fetchFn(url, fetchOpts) : fetchFn(url))),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(
+          "quá " + Math.round(limit / 1000) +
+          " giây không phản hồi (timeout)")), limit);
+      }),
     ]);
   } catch (e) {
     throw new Error(stepLabel + ": không gọi được API (" +
       (e && e.message ? e.message : String(e)) + ")");
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (!response || response.ok === false ||
       (response.status && response.status >= 400)) {
@@ -530,14 +552,19 @@ async function loadYearEndParams(fetchFn, origin, unitCode, opts) {
   };
   collect(await call(100000, 1));
   let dupStreak = 0;
+  let exhausted = false;
   for (let page = 1; page <= YEAR_END_PARAM_MAX_PAGES && !done(); page++) {
     const rows = await call(100, page);
-    if (!rows.length) break;
+    if (!rows.length) { exhausted = true; break; }
     // Trang đầu có thể trùng lần gọi rows lớn; 2 trang trùng liên
     // tiếp mới coi như server không lật trang được nữa.
     dupStreak = collect(rows) ? 0 : dupStreak + 1;
-    if (dupStreak >= 2) break;
+    if (dupStreak >= 2) { exhausted = true; break; }
   }
+  Object.defineProperty(found, "__complete", {
+    value: seenCodes.size > 0 && (done() || exhausted),
+    enumerable: false,
+  });
   if (!done() && log) {
     log("Chưa đọc được tham số " +
       YEAR_END_PARAM_CODES.filter((c) => found[c] === null).join(", ") +
@@ -611,8 +638,11 @@ async function runYearEndBook(options) {
   }
   log("Đang tải tham số 86237/869994…");
   let params = await loadYearEndParams(fetchFn, origin, unitCode, yeOpts);
+  const canAddMissingParams = !!(options.allowAddMissingParams &&
+    params && params.__complete);
   let plan = planYearEndBook({ books, params, targetYear: year,
-    today: options.today, unitCode, template });
+    today: options.today, unitCode, template,
+    allowAddMissingParams: canAddMissingParams });
   if (plan.status === "already") {
     log(plan.reason);
     return { status: "already", action: "already", plan, books, params,
@@ -641,7 +671,8 @@ async function runYearEndBook(options) {
   }
 
   plan = planYearEndBook({ books, params, targetYear: year,
-    today: options.today, unitCode, template });
+    today: options.today, unitCode, template,
+    allowAddMissingParams: canAddMissingParams });
   if (plan.status === "blocked") throw new Error(plan.reason);
   if (plan.targetBook && plan.targetBook.trangThai !== "1") {
     const activated = Object.assign(
@@ -687,19 +718,36 @@ async function runYearEndBook(options) {
   }
 
   plan = planYearEndBook({ books, params, targetYear: year,
-    today: options.today, unitCode, template });
+    today: options.today, unitCode, template,
+    allowAddMissingParams: canAddMissingParams });
   if (plan.status === "blocked") throw new Error(plan.reason);
   for (const change of plan.paramChanges) {
-    await yearEndFetchEmpty(fetchFn, yearEndApiUrl(
-      origin, YEAR_END_PARAM_SAVE_PATH,
-      { url: [unitCode, change.to, change.code].join("```") }),
-      "Sửa tham số " + change.code, timeoutMs);
-    paramFixed.push(change.code);
-    rollbackData.paramChanges.push(
-      { code: change.code, from: change.from, to: change.to });
-    emitRollback();
-    log("Đã sửa tham số " + change.code + ": " +
-      change.from + " → " + change.to + ".");
+    if (change.isNew) {
+      const paramName = YEAR_END_PARAM_NAMES[change.code] ||
+        ("Tham số GNO " + change.code);
+      const addUrl = String(origin || "").replace(/\/$/, "") +
+        YEAR_END_PARAM_ADD_PATH + "?url=" +
+        yeConvertArray([unitCode, change.to, paramName, change.code]);
+      await yearEndFetchEmpty(fetchFn, addUrl,
+        "Thêm mới tham số " + change.code, timeoutMs);
+      paramFixed.push(change.code);
+      rollbackData.paramChanges.push(
+        { code: change.code, from: "0", to: change.to });
+      emitRollback();
+      log("Đơn vị chưa có tham số " + change.code +
+        " → đã tự thêm mới = " + change.to + ".");
+    } else {
+      await yearEndFetchEmpty(fetchFn, yearEndApiUrl(
+        origin, YEAR_END_PARAM_SAVE_PATH,
+        { url: [unitCode, change.to, change.code].join("```") }),
+        "Sửa tham số " + change.code, timeoutMs);
+      paramFixed.push(change.code);
+      rollbackData.paramChanges.push(
+        { code: change.code, from: change.from, to: change.to });
+      emitRollback();
+      log("Đã sửa tham số " + change.code + ": " +
+        change.from + " → " + change.to + ".");
+    }
   }
   // Kiểm chứng cuối: tải lại cả danh sách quyển lẫn tham số.
   books = await loadBooksChecked();
@@ -726,28 +774,276 @@ async function runYearEndBook(options) {
     suspended, paramFixed, rollbackData };
 }
 
+// ---------- Giấy chứng sinh (GCS) & Giấy báo tử / chứng tử (GCT) ----------
+function yePad7(val) {
+  const digits = yeText(val).replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.length >= 7 ? digits.slice(-7) : digits.padStart(7, "0");
+}
+
+function yeConvertArray(arr) {
+  return encodeURIComponent(
+    (arr || []).map((v) => String(v == null ? "" : v)
+      .replace(/```/g, "").replace(/&/g, "+")).join("```")
+  );
+}
+
+function yePostFormText(fetchFn, url, body, label, timeoutMs) {
+  return yearEndFetchText(fetchFn, url, label, timeoutMs, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+    body,
+  });
+}
+
+function normalizeGcsBook(row) {
+  const r = row || {};
+  return {
+    dvtt: yeText(r.DVTT),
+    maQuyen: yeText(r.MAQUYEN),
+    tenQuyen: yeText(r.TENQUYENCHUNGSINH || r.TENQUYEN),
+    hoatDong: yeText(r.HOATDONG) === "1" ? "1" : "0",
+    soBatDau: yePad7(r.SOBATDAU),
+    soKetThuc: yePad7(r.SOKETTHUC),
+    soHienTai: yePad7(r.SOHIENTAI),
+  };
+}
+
+function normalizeGctBook(row) {
+  const r = row || {};
+  return {
+    dvtt: yeText(r.DVTT),
+    maQuyen: yeText(r.MAQUYEN),
+    tenQuyen: yeText(r.TENQUYEN),
+    hoatDong: yeText(r.HOATDONG) === "1" ? "1" : "0",
+    soBatDau: yePad7(r.SOBATDAU),
+    soKetThuc: yePad7(r.SOKETTHUC),
+    soHienTai: yePad7(r.SOHIENTAI),
+  };
+}
+
+function renderBookNameTemplate(tpl, unitCode, year, fallbackPrefix) {
+  const y = yeText(year);
+  const ma = yeText(unitCode);
+  const raw = yeText(tpl) || (fallbackPrefix + "{nam}");
+  return raw.replace(/\{nam\}/gi, y).replace(/\{ma\}/gi, ma);
+}
+
+async function loadGcsBooks(fetchFn, origin, timeoutMs) {
+  const url = yearEndApiUrl(origin, GCS_BOOKS_PATH, {
+    _search: "false", nd: String(Date.now()), rows: "1000", page: "1",
+    sidx: "", sord: "asc",
+  });
+  const data = await yearEndFetchJson(fetchFn, url, "Tải DS quyển GCS", timeoutMs);
+  return yeRowsOf(data).map(normalizeGcsBook);
+}
+
+async function loadGctBooks(fetchFn, origin, timeoutMs) {
+  const url = yearEndApiUrl(origin, GCT_BOOKS_PATH, {
+    _search: "false", nd: String(Date.now()), rows: "1000", page: "1",
+    sidx: "", sord: "asc",
+  });
+  const data = await yearEndFetchJson(fetchFn, url, "Tải DS quyển GCT", timeoutMs);
+  return yeRowsOf(data).map(normalizeGctBook);
+}
+
+async function runGcsForUnit(options) {
+  const fetchFn = options.fetchFn;
+  const origin = options.origin || "";
+  const unitCode = yeText(options.unitCode);
+  const year = yeText(options.targetYear);
+  const cfg = options.gcsConfig || {};
+  const log = typeof options.log === "function" ? options.log : () => {};
+  const timeoutMs = options.timeoutMs;
+  const tenQuyen = renderBookNameTemplate(cfg.tenQuyen, unitCode, year, "GiayChungSinh");
+  const soBatDau = yePad7(cfg.soBatDau || "0000001");
+  const soKetThuc = yePad7(cfg.soKetThuc || "0099999");
+  const soHienTai = yePad7(cfg.soHienTai || soBatDau);
+  if (soBatDau.length !== 7 || soKetThuc.length !== 7 || soHienTai.length !== 7) {
+    throw new Error("GCS: Số bắt đầu/kết thúc/hiện tại phải đủ 7 chữ số");
+  }
+  const books = await loadGcsBooks(fetchFn, origin, timeoutMs);
+  const check = verifyYearEndBooksUnit(books, unitCode);
+  if (!check.ok) throw new Error("GCS: " + check.reason);
+  const existing = books.find((b) => yeNorm(b.tenQuyen) === yeNorm(tenQuyen));
+  let action = "already";
+  if (existing && existing.hoatDong === "1") {
+    log("GCS: Đã có quyển " + existing.tenQuyen + " đang hoạt động.");
+    return { status: "already", action: "already", tenQuyen: existing.tenQuyen };
+  }
+  if (cfg.suspendOld !== false) {
+    for (const old of books) {
+      if (old.hoatDong !== "1") continue;
+      if (existing && old.maQuyen === existing.maQuyen) continue;
+      const arr = [old.maQuyen, old.tenQuyen, old.soBatDau, old.soKetThuc, old.soHienTai, "0", "0"];
+      const body = new URLSearchParams({ url: yeConvertArray(arr) }).toString();
+      const resp = await yePostFormText(fetchFn, origin + GCS_UPDATE_PATH, body, "Tạm ngưng GCS " + old.tenQuyen, timeoutMs);
+      if (yeText(resp) === "1") {
+        log("GCS: Đã tạm ngưng quyển cũ " + old.tenQuyen + ".");
+      } else {
+        log("GCS: Bỏ qua tạm ngưng " + old.tenQuyen + " (quyển đã sử dụng hoặc bị khóa).");
+      }
+    }
+  }
+  if (existing) {
+    const arr = [existing.maQuyen, existing.tenQuyen, existing.soBatDau, existing.soKetThuc, existing.soHienTai, "1", "0"];
+    const body = new URLSearchParams({ url: yeConvertArray(arr) }).toString();
+    const resp = await yePostFormText(fetchFn, origin + GCS_UPDATE_PATH, body, "Kích hoạt GCS " + existing.tenQuyen, timeoutMs);
+    if (yeText(resp) !== "1") {
+      throw new Error("GCS: Không kích hoạt được quyển " + existing.tenQuyen + " (trả: " + yeText(resp) + ")");
+    }
+    action = "activated";
+    log("GCS: Đã kích hoạt lại quyển " + existing.tenQuyen + ".");
+  } else {
+    const arr = [tenQuyen, soBatDau, soKetThuc, soHienTai, "1", "0"];
+    const body = new URLSearchParams({ url: yeConvertArray(arr) }).toString();
+    const resp = await yePostFormText(fetchFn, origin + GCS_ADD_PATH, body, "Thêm GCS " + tenQuyen, timeoutMs);
+    if (yeText(resp) !== "0") {
+      throw new Error("GCS: Thêm quyển " + tenQuyen + " thất bại (trả: " + yeText(resp) + ")");
+    }
+    action = "created";
+    log("GCS: Đã thêm mới quyển " + tenQuyen + " (" + soBatDau + "–" + soKetThuc + ").");
+  }
+  return { status: "done", action, tenQuyen };
+}
+
+async function runGctForUnit(options) {
+  const fetchFn = options.fetchFn;
+  const origin = options.origin || "";
+  const unitCode = yeText(options.unitCode);
+  const year = yeText(options.targetYear);
+  const cfg = options.gctConfig || {};
+  const log = typeof options.log === "function" ? options.log : () => {};
+  const timeoutMs = options.timeoutMs;
+  const tenQuyen = renderBookNameTemplate(cfg.tenQuyen, unitCode, year, "BaoTu");
+  const soBatDau = yePad7(cfg.soBatDau || "0000001");
+  const soKetThuc = yePad7(cfg.soKetThuc || "0099999");
+  const soHienTai = yePad7(cfg.soHienTai || soBatDau);
+  const books = await loadGctBooks(fetchFn, origin, timeoutMs);
+  const check = verifyYearEndBooksUnit(books, unitCode);
+  if (!check.ok) throw new Error("GCT: " + check.reason);
+  const existing = books.find((b) => yeNorm(b.tenQuyen) === yeNorm(tenQuyen));
+  let action = "already";
+  if (existing && existing.hoatDong === "1") {
+    log("GCT: Đã có quyển " + existing.tenQuyen + " đang hoạt động.");
+    return { status: "already", action: "already", tenQuyen: existing.tenQuyen };
+  }
+  if (cfg.suspendOld !== false) {
+    for (const old of books) {
+      if (old.hoatDong !== "1") continue;
+      if (existing && old.maQuyen === existing.maQuyen) continue;
+      const updUrl = yearEndApiUrl(origin, GCT_UPDATE_PATH, {
+        maQuyen: old.maQuyen, tenQuyen: old.tenQuyen,
+        soBatDau: old.soBatDau, soKetThuc: old.soKetThuc,
+        soHienTai: old.soHienTai, hoatDong: "0",
+      });
+      await yearEndFetchText(fetchFn, updUrl, "Tạm ngưng GCT " + old.tenQuyen, timeoutMs, {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      });
+      log("GCT: Đã tạm ngưng quyển cũ " + old.tenQuyen + ".");
+    }
+  }
+  if (existing) {
+    const updUrl = yearEndApiUrl(origin, GCT_UPDATE_PATH, {
+      maQuyen: existing.maQuyen, tenQuyen: existing.tenQuyen,
+      soBatDau: existing.soBatDau, soKetThuc: existing.soKetThuc,
+      soHienTai: existing.soHienTai, hoatDong: "1",
+    });
+    const resp = await yearEndFetchText(fetchFn, updUrl, "Kích hoạt GCT " + existing.tenQuyen, timeoutMs, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+    if (/lỗi|thất bại|không thành công/i.test(resp)) {
+      throw new Error("GCT: Kích hoạt " + existing.tenQuyen + " lỗi: " + yeText(resp));
+    }
+    action = "activated";
+    log("GCT: Đã kích hoạt lại quyển " + existing.tenQuyen + ".");
+  } else {
+    const addUrl = yearEndApiUrl(origin, GCT_ADD_PATH, {
+      tenQuyen, soBatDau, soKetThuc, soHienTai, hoatDong: "1",
+    });
+    const resp = await yearEndFetchText(fetchFn, addUrl, "Thêm GCT " + tenQuyen, timeoutMs, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+    if (/lỗi|thất bại|không thành công|tồn tại/i.test(resp)) {
+      throw new Error("GCT: Thêm " + tenQuyen + " lỗi: " + yeText(resp));
+    }
+    action = "created";
+    log("GCT: Đã thêm mới quyển " + tenQuyen + " (" + soBatDau + "–" + soKetThuc + ").");
+  }
+  return { status: "done", action, tenQuyen };
+}
+
 // Một đơn vị trong hàng loạt: đổi đơn vị (kiểm SUCCESS) → kiểm DVTT
-// danh sách quyển đúng mã → chạy trình tự một đơn vị. Lỗi ném ra để
-// hàng loạt ghi nhật ký rồi bỏ qua tiếp đơn vị sau.
+// danh sách quyển đúng mã → chạy trình tự một đơn vị (GNO / GCS / GCT).
 async function runYearEndUnit(options) {
   const unit = normalizeYearEndUnit(options.unit);
   const log = typeof options.log === "function" ? options.log : () => {};
+  const types = Object.assign({ gno: true, gcs: false, gct: false }, options.bookTypes || {});
   log("Đang đổi sang đơn vị " + unit.ma + "…");
   await switchYearEndUnit(options.fetchFn, options.origin || "", unit.ma,
     options.timeoutMs);
-  log("Đang tải danh sách quyển của " + unit.ma + "…");
-  const books = await loadYearEndBooks(
-    options.fetchFn, options.origin || "",
-    { timeoutMs: options.timeoutMs, log });
-  const check = verifyYearEndBooksUnit(books, unit.ma);
-  if (!check.ok) throw new Error(check.reason + ", bỏ qua đơn vị này.");
-  return runYearEndBook({
-    fetchFn: options.fetchFn, origin: options.origin || "",
-    targetYear: options.targetYear, template: options.template,
-    today: options.today, unitCode: unit.ma, unitName: unit.ten,
-    log: options.log, onRollbackItem: options.onRollbackItem,
-    timeoutMs: options.timeoutMs, initialBooks: books,
-  });
+  let gnoRes = null;
+  let gcsRes = null;
+  let gctRes = null;
+  if (types.gno) {
+    log("Đang tải danh sách quyển GNO của " + unit.ma + "…");
+    const books = await loadYearEndBooks(
+      options.fetchFn, options.origin || "",
+      { timeoutMs: options.timeoutMs, log });
+    const check = verifyYearEndBooksUnit(books, unit.ma);
+    if (!check.ok) throw new Error(check.reason + ", bỏ qua đơn vị này.");
+    gnoRes = await runYearEndBook({
+      fetchFn: options.fetchFn, origin: options.origin || "",
+      targetYear: options.targetYear, template: options.template,
+      today: options.today, unitCode: unit.ma, unitName: unit.ten,
+      log: options.log, onRollbackItem: options.onRollbackItem,
+      timeoutMs: options.timeoutMs, initialBooks: books,
+      allowAddMissingParams: !!options.allowAddMissingParams,
+    });
+  }
+  if (types.gcs) {
+    gcsRes = await runGcsForUnit({
+      fetchFn: options.fetchFn, origin: options.origin || "",
+      unitCode: unit.ma, targetYear: options.targetYear,
+      gcsConfig: options.gcsConfig, log, timeoutMs: options.timeoutMs,
+    });
+  }
+  if (types.gct) {
+    gctRes = await runGctForUnit({
+      fetchFn: options.fetchFn, origin: options.origin || "",
+      unitCode: unit.ma, targetYear: options.targetYear,
+      gctConfig: options.gctConfig, log, timeoutMs: options.timeoutMs,
+    });
+  }
+  // Giữ nguyên format trả về khi chỉ chạy GNO (tương thích 100% test cũ).
+  if (types.gno && !types.gcs && !types.gct) return gnoRes;
+  const sub = [
+    gnoRes ? { kind: "GNO", res: gnoRes } : null,
+    gcsRes ? { kind: "GCS", res: gcsRes } : null,
+    gctRes ? { kind: "GCT", res: gctRes } : null,
+  ].filter(Boolean);
+  const allAlready = sub.length > 0 && sub.every((s) => s.res.status === "already");
+  return {
+    status: allAlready ? "already" : "done",
+    action: allAlready ? "already" : "multi",
+    gno: gnoRes, gcs: gcsRes, gct: gctRes,
+    plan: gnoRes ? gnoRes.plan : null,
+    suspended: gnoRes ? gnoRes.suspended : [],
+    paramFixed: gnoRes ? gnoRes.paramFixed : [],
+    summaryParts: sub.map((s) => {
+      const r = s.res;
+      if (s.kind === "GNO") {
+        if (r.status === "already") return "GNO đã có";
+        return "GNO " + (r.action === "activated" ? "kích hoạt" : "tạo mới") +
+          " " + (r.plan && r.plan.applied ? r.plan.applied.tenQuyen : "");
+      }
+      return s.kind + " " + (r.status === "already" ? "đã có"
+        : (r.action === "activated" ? "kích hoạt" : "tạo mới")) + " " + r.tenQuyen;
+    }),
+  };
 }
 
 function yearEndBulkProgressText(counts) {
@@ -800,8 +1096,14 @@ async function runYearEndBulk(options) {
     : (ms) => new Promise((r) => setTimeout(r, ms));
   const units = (options.units || []).map(normalizeYearEndUnit)
     .filter((u) => u.ma);
+  const bookTypes = Object.assign({ gno: true, gcs: false, gct: false }, options.bookTypes || {});
+  if (!bookTypes.gno && !bookTypes.gcs && !bookTypes.gct) {
+    throw new Error("Chưa chọn loại quyển nào (GCS, GCT hoặc GNO).");
+  }
   const validation = validateYearEndTemplate(Object.assign(
-    {}, options.template || {}, { targetYear: options.targetYear }));
+    bookTypes.gno ? {} : YEAR_END_DEFAULT_TEMPLATE,
+    options.template || {},
+    { targetYear: options.targetYear }));
   if (!validation.ok) {
     throw new Error(validation.errors.map((e) => e.message).join(" "));
   }
@@ -812,11 +1114,27 @@ async function runYearEndBulk(options) {
   const year = validation.value.targetYear;
 
   log("Bắt đầu: đọc đơn vị gốc…");
-  const originBooks = await loadYearEndBooks(fetchFn, origin,
-    { timeoutMs: options.timeoutMs, log });
-  const originUnit = yearEndUnitCode(originBooks);
-  const originDvtts = Array.from(new Set(
-    originBooks.map((b) => b.dvtt).filter(Boolean)));
+  let originUnit = "";
+  let originDvtts = [];
+  if (bookTypes.gno) {
+    const originBooks = await loadYearEndBooks(fetchFn, origin,
+      { timeoutMs: options.timeoutMs, log });
+    originUnit = yearEndUnitCode(originBooks);
+    originDvtts = Array.from(new Set(
+      originBooks.map((b) => b.dvtt).filter(Boolean)));
+  } else {
+    try {
+      const b = bookTypes.gct
+        ? await loadGctBooks(fetchFn, origin, options.timeoutMs)
+        : await loadGcsBooks(fetchFn, origin, options.timeoutMs);
+      originUnit = yearEndUnitCode(b);
+      originDvtts = Array.from(new Set(b.map((x) => x.dvtt).filter(Boolean)));
+    } catch (_) {}
+    if (!originUnit && options.originUnit) {
+      originUnit = yeText(options.originUnit);
+      originDvtts = [originUnit];
+    }
+  }
   if (!originUnit || originDvtts.length > 1) {
     throw new Error("Chưa đọc được đơn vị gốc từ DVTT danh sách quyển " +
       "của phiên hiện tại nên không chạy hàng loạt (không đổi đơn vị " +
@@ -843,40 +1161,49 @@ async function runYearEndBulk(options) {
       try {
         const result = await runYearEndUnit({
           fetchFn, origin, unit, targetYear: year, template,
+          bookTypes, gcsConfig: options.gcsConfig, gctConfig: options.gctConfig,
           today: options.today, timeoutMs: options.timeoutMs,
           onRollbackItem: options.onRollbackItem,
+          allowAddMissingParams: !!options.allowAddMissingParams,
           // Nhật ký từng bước hiện ngay, không nuốt vào mảng chờ xong.
           log: (t) => log(unit.ma + ": " + t),
         });
         if (result.status === "already") {
           counts.already++;
-          const line = yearEndUnitLogLine(unit, "đã có",
-            result.plan.targetBook.tenQuyen + ", tham số " +
-            result.plan.paramValue);
+          const detailTxt = result.summaryParts && result.summaryParts.length
+            ? result.summaryParts.join("; ")
+            : (result.plan.targetBook.tenQuyen + ", tham số " +
+                result.plan.paramValue);
+          const line = yearEndUnitLogLine(unit, "đã có", detailTxt);
           results.push({ ma: unit.ma, ten: unit.ten,
             status: "already", detail: line });
           log(line);
         } else {
           counts.success++;
-          const parts = [
-            result.action === "activated"
-              ? "kích hoạt quyển đã có " + result.plan.applied.tenQuyen +
-                " (giữ nguyên giá trị cũ, không áp số ô nhập)"
-              : result.action === "created"
-                ? "tạo mới " + result.plan.applied.tenQuyen + " (" +
-                  result.plan.applied.kyHieu + ")"
-                : "quyển " + result.plan.applied.tenQuyen +
-                  " đã hoạt động",
-          ];
-          if (result.suspended.length) {
-            parts.push("tạm ngưng " + result.suspended.join(", "));
+          let detailTxt;
+          if (result.summaryParts && result.summaryParts.length) {
+            detailTxt = result.summaryParts.join("; ");
+          } else {
+            const parts = [
+              result.action === "activated"
+                ? "kích hoạt quyển đã có " + result.plan.applied.tenQuyen +
+                  " (giữ nguyên giá trị cũ, không áp số ô nhập)"
+                : result.action === "created"
+                  ? "tạo mới " + result.plan.applied.tenQuyen + " (" +
+                    result.plan.applied.kyHieu + ")"
+                  : "quyển " + result.plan.applied.tenQuyen +
+                    " đã hoạt động",
+            ];
+            if (result.suspended.length) {
+              parts.push("tạm ngưng " + result.suspended.join(", "));
+            }
+            if (result.paramFixed.length) {
+              parts.push("sửa tham số " + result.paramFixed.join("/") +
+                " = " + result.plan.paramValue);
+            }
+            detailTxt = parts.join("; ");
           }
-          if (result.paramFixed.length) {
-            parts.push("sửa tham số " + result.paramFixed.join("/") +
-              " = " + result.plan.paramValue);
-          }
-          const line = yearEndUnitLogLine(
-            unit, "thành công", parts.join("; "));
+          const line = yearEndUnitLogLine(unit, "thành công", detailTxt);
           results.push({ ma: unit.ma, ten: unit.ten,
             status: "done", detail: line });
           log(line);
@@ -932,6 +1259,8 @@ if (typeof module !== "undefined" && module.exports) {
     YEAR_END_PARAM_CODES, YEAR_END_BOOKS_PATH, YEAR_END_ADD_PATH,
     YEAR_END_UPDATE_PATH, YEAR_END_PARAMS_PATH,
     YEAR_END_PARAM_SAVE_PATH, YEAR_END_SWITCH_PATH,
+    GCS_BOOKS_PATH, GCS_ADD_PATH, GCS_UPDATE_PATH,
+    GCT_BOOKS_PATH, GCT_ADD_PATH, GCT_UPDATE_PATH,
     YEAR_END_API_TIMEOUT_MS, YEAR_END_PARAM_MAX_PAGES,
     YEAR_END_DEFAULT_TEMPLATE, normalizeYearEndUnit,
     filterYearEndUnits, applyYearEndCheckAll, yearEndCheckAllState,
@@ -941,18 +1270,25 @@ if (typeof module !== "undefined" && module.exports) {
     findYearEndTargetBook, planYearEndBook, yearEndBookUrlValue,
     yearEndApiUrl, switchYearEndUnit, loadYearEndBooks,
     loadYearEndParams, runYearEndBook, runYearEndUnit,
+    yePad7, yeConvertArray, normalizeGcsBook, normalizeGctBook,
+    loadGcsBooks, loadGctBooks, runGcsForUnit, runGctForUnit,
     yearEndBulkProgressText, yearEndUnitLogLine, yearEndErrorLogLine, runYearEndBulk,
   };
 }
 Object.assign(globalThis, {
   YEAR_END_PARAM_CODES, YEAR_END_DEFAULT_TEMPLATE,
+  GCS_BOOKS_PATH, GCS_ADD_PATH, GCS_UPDATE_PATH,
+  GCT_BOOKS_PATH, GCT_ADD_PATH, GCT_UPDATE_PATH,
   normalizeYearEndUnit, filterYearEndUnits, applyYearEndCheckAll,
   yearEndCheckAllState, selectedYearEndUnits, defaultYearEndBookFields, applyYearEndTemplate,
   validateYearEndTemplate, normalizeYearEndBook, yearEndUnitCode,
   verifyYearEndBooksUnit, yearEndParamValue, yearEndTodayText,
   findYearEndTargetBook, planYearEndBook, yearEndBookUrlValue,
   switchYearEndUnit, loadYearEndBooks, loadYearEndParams,
-  runYearEndBook, runYearEndUnit, yearEndBulkProgressText, yearEndErrorLogLine,
+  runYearEndBook, runYearEndUnit, yePad7, yeConvertArray,
+  normalizeGcsBook, normalizeGctBook, loadGcsBooks, loadGctBooks,
+  runGcsForUnit, runGctForUnit,
+  yearEndBulkProgressText, yearEndErrorLogLine,
   yearEndUnitLogLine, runYearEndBulk,
 });
 __hisL3Modules.yearend = __hisL3ModuleVersion;

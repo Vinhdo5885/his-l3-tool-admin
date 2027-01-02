@@ -36,6 +36,9 @@
         "yearend.js",
         "dmdc.js",
         "ngoaidm.js",
+        "param.js",
+        "patient-search.js",
+        "notice.js",
         "progress.js",
         "audit.js",
         "content.js"
@@ -48,7 +51,8 @@
   ],
   "description": "Tool admin HIS nhiều chức năng: Nhân viên - tự vào DM Nhân viên, tự tải danh sách, admin check chọn rồi reset mật khẩu hàng loạt; Dược - tự lấy danh mục thuốc tại đơn vị và gán tương tác theo Quyết định 5948/QĐ-BYT; Cuối năm - tạo quyển số giấy nghỉ ốm hàng loạt cho các đơn vị đã check chọn, tạm ngưng quyển cũ, sửa tham số năm mới, khôi phục đơn vị gốc. Dược thêm thuốc vào DMDC SYT từ file Excel ánh xạ (mã 05 YHCT, còn lại Tân dược). Dược thêm Dược vật tư ngoài DM BHYT từ file mẫu Excel 3 sheet import.",
   "host_permissions": [
-    "https://raw.githubusercontent.com/*"
+    "https://raw.githubusercontent.com/*",
+    "*://*/web_his/*"
   ],
   "icons": {
     "128": "icons/icon128.png",

@@ -34,11 +34,14 @@ function dmdcRowsFromArrays(arrays) {
   }
   const out = [];
   rows.slice(1).forEach((r, i) => {
+    // Giữ nguyên tuyệt đối từng ký tự từ file ánh xạ (không trim khoảng trắng
+    // hay xóa xuống dòng) để khớp 100% dữ liệu Cổng Giám định BHXH.
     const get = (n) => r[idx[n]] === null || r[idx[n]] === undefined
-      ? "" : String(r[idx[n]]).trim();
+      ? "" : String(r[idx[n]]);
     const code = get("MA_THUOC");
     out.push({
       key: i + "|" + code + "|" + get("SO_DANG_KY"),
+      line: i + 2,
       maThuoc: code, tenThuoc: get("TEN_THUOC"),
       hoatChat: get("TEN_HOAT_CHAT"), dvt: get("DON_VI_TINH"),
       hamLuong: get("HAM_LUONG"), duongDung: get("DUONG_DUNG"),
@@ -72,33 +75,48 @@ function dmdcCongBo(ttThau) {
   const m = String(ttThau || "").match(/\b(?:19|20)\d{2}\b/);
   return m ? m[0] : "";
 }
-// Trường 13 = combobox Tân dược/YHCT: mẫu YHCT trong HAR = 0,
-// Tân dược = 1 (chưa có mẫu HAR, cần nghiệm thu 1 thuốc Tân dược).
-// Payload themvattu_soyte: POST url=<21 trường nối ```>, giá trị đã
-// encodeURIComponent một lần nữa (HAR: dấu + trong hàm lượng thành U002B).
+// Trường 13 = combobox Tân dược/YHCT: 0 = YHCT, 1 = Tân dược,
+// 2 = Vị thuốc YHCT, 3 = Vật tư (xác minh từ <select id="lathuoc_syt">).
+// Trường 4 = HOACHAT_THEO_SDK: YHCT bị disable nên gửi "0", Tân dược bắt buộc
+// nhập hoạt chất. HIS đổi "+" -> "U002B" ở cả 4 trường [0],[3],[4],[5] rồi
+// POST url=<encodeURIComponent(convertArray(str))> (double-encode qua $.post).
+function dmdcEscapePlus(v) {
+  return String(v === null || v === undefined ? "" : v).replace(/\+/g, "U002B");
+}
 function dmdcPayloadParts(row, maHangSx, maNuocSx) {
+  const isYhct = row.loai === "YHCT";
   return [
-    row.tenThuoc, row.soDangKy, row.maThuoc, row.hoatChat, "0",
-    String(row.hamLuong || "").replace(/\+/g, "U002B"),
+    dmdcEscapePlus(row.tenThuoc), row.soDangKy, row.maThuoc,
+    dmdcEscapePlus(row.hoatChat),
+    isYhct ? "0" : dmdcEscapePlus(row.hoatChat),
+    dmdcEscapePlus(row.hamLuong),
     row.maDuongDung, row.duongDung, String(maHangSx), row.nhaSx,
     String(maNuocSx), row.nuocSx, row.quyCach || "0",
-    row.loai === "YHCT" ? "0" : "1", dmdcCongBo(row.ttThau),
+    isYhct ? "0" : "1", dmdcCongBo(row.ttThau),
     row.donGia || "0", row.donGiaBh || "0", row.dvt, row.ttThau || "",
     row.soLuong || "0", "0",
   ];
 }
 function dmdcEncodePayload(parts) {
-  return encodeURIComponent(parts.join("```"));
+  const joined = (parts || []).map((p) =>
+    String(p === null || p === undefined ? "" : p)
+      .replace(/```/g, "").replace(/&/g, "+")).join("```");
+  return encodeURIComponent(joined);
 }
-// Điền thử vào form HIS dmdc_vattu_soyte (id trường khảo sát thật
-// 01/01/2027), KHÔNG lưu: người dùng thấy đúng mới bấm Thêm.
+function dmdcPostBody(parts) {
+  return new URLSearchParams({ url: dmdcEncodePayload(parts) }).toString();
+}
+// Điền thử vào form HIS dmdc_vattu_soyte (id trường xác minh từ DOM thật),
+// KHÔNG lưu: người dùng thấy đúng mới bấm Thêm.
+// YHCT (lathuoc_syt=0): #hoatchatsdk_syt bị HIS disable nên để "0".
 function dmdcFormValues(row) {
+  const isYhct = row && row.loai === "YHCT";
   return [
     ["tenthuoc_syt", "Tên thuốc/vật tư", row.tenThuoc],
     ["sdk_syt", "Số đăng ký", row.soDangKy],
     ["mahoatchat_syt", "Mã hoạt chất", row.maThuoc],
     ["hoatchat_syt", "Hoạt chất", row.hoatChat],
-    ["hoatchatsdk_syt", "Hoạt chất theo SDK", row.hoatChat],
+    ["hoatchatsdk_syt", "Hoạt chất theo SDK", isYhct ? "0" : row.hoatChat],
     ["hamluong_syt", "Hàm lượng", row.hamLuong],
     ["maduongdung_syt", "Mã đường dùng", row.maDuongDung],
     ["duongdung_syt", "Đường dùng", row.duongDung],
@@ -120,6 +138,63 @@ function dmdcLoaiLabel(row) {
 function dmdcExistingKey(maHoatChat, soDangKy, tenThuoc) {
   return [maHoatChat, soDangKy, tenThuoc]
     .map((s) => String(s || "").trim().toLowerCase()).join("|");
+}
+// Khóa đối chiếu ĐẦY ĐỦ mọi trường trên form DMDC SYT: chỉ coi là trùng
+// khi toàn bộ trường đều giống hệt nhau; chỉ cần khác 1 trường (hoạt chất,
+// hàm lượng, hãng SX, nước SX, đơn giá, quyết định, công bố...) là thêm mới.
+function dmdcFullRowKey(src, lathuocOverride) {
+  const r = src || {};
+  const norm = (v) => String(v === null || v === undefined ? "" : v)
+    .trim().replace(/\s+/g, " ").toLowerCase();
+  const num = (v) => {
+    const s = norm(v);
+    if (!s) return "0";
+    const n = Number(s.replace(/,/g, ""));
+    return Number.isFinite(n) ? String(n) : s;
+  };
+  const isApi = "MAHOATCHAT" in r || "TENTHUOC" in r || "SO_DANGKY" in r;
+  if (isApi) {
+    return [
+      norm(lathuocOverride !== undefined ? lathuocOverride : ""),
+      norm(r.MAHOATCHAT),
+      norm(r.SO_DANGKY),
+      norm(r.TENTHUOC),
+      norm(r.HOATCHAT),
+      norm(r.HAMLUONG),
+      norm(r.MADUONGDUNG),
+      norm(r.DUONGDUNG || r.DUONGDUONG),
+      norm(r.DVT),
+      norm(r.DONGGOI || "0"),
+      norm(r.HANG_SANXUAT),
+      norm(r.NUOC_SANXUAT),
+      num(r.DONGIA),
+      num(r.DONGIA_TT),
+      num(r.SOLUONG),
+      norm(r.QUYETDINH),
+      norm(r.CONGBO),
+    ].join("|");
+  }
+  const loaiCode = lathuocOverride !== undefined
+    ? String(lathuocOverride) : (r.loai === "YHCT" ? "0" : "1");
+  return [
+    norm(loaiCode),
+    norm(r.maThuoc),
+    norm(r.soDangKy),
+    norm(r.tenThuoc),
+    norm(r.hoatChat),
+    norm(r.hamLuong),
+    norm(r.maDuongDung),
+    norm(r.duongDung),
+    norm(r.dvt),
+    norm(r.quyCach || "0"),
+    norm(r.nhaSx),
+    norm(r.nuocSx),
+    num(r.donGia),
+    num(r.donGiaBh),
+    num(r.soLuong),
+    norm(r.ttThau),
+    norm(dmdcCongBo(r.ttThau)),
+  ].join("|");
 }
 // --- Đọc .xlsx local không thư viện: unzip (deflate-raw) + XML ---
 async function dmdcUnzip(buf) {
@@ -223,10 +298,12 @@ async function dmdcParseXlsx(arrayBuffer) {
 }
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { dmdcClassify, dmdcRowsFromArrays, dmdcCounts,
-    dmdcPayloadParts, dmdcEncodePayload, dmdcExistingKey, dmdcColIndex,
+    dmdcEscapePlus, dmdcPayloadParts, dmdcEncodePayload, dmdcPostBody,
+    dmdcExistingKey, dmdcFullRowKey, dmdcColIndex,
     dmdcCongBo, dmdcFormValues, dmdcLoaiLabel };
 }
 Object.assign(globalThis, { dmdcClassify, dmdcRowsFromArrays, dmdcCounts,
-  dmdcPayloadParts, dmdcEncodePayload, dmdcExistingKey, dmdcParseXlsx,
+  dmdcEscapePlus, dmdcPayloadParts, dmdcEncodePayload, dmdcPostBody,
+  dmdcExistingKey, dmdcFullRowKey, dmdcParseXlsx,
   dmdcCongBo, dmdcFormValues, dmdcLoaiLabel });
 }

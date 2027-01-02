@@ -1,8 +1,8 @@
 {
   "name": "His L3 - VDH Tool",
-  "notes": "Bản test 0.79: Nhật ký/Log request-response theo tác vụ (che token/cookie/mật khẩu/secret, lọc/tìm/xem chi tiết/Copy/Xuất log, lưu bền có giới hạn, xóa có xác nhận) + Rollback Cuối năm từng mục có xem trước/xác nhận/đọc lại kiểm chứng, chức năng khác ghi rõ lý do không rollback được; Cuối năm chọn Số chữ số phần đuôi 5 (1-99999) hoặc 6 (1-999999, mặc định 6). Chưa nghiệm thu Chrome/HIS thật. Cuối năm bổ sung 8 mã đơn vị (74066,74039,74102,74202,74050,74201,74089 tuyến 3; 74008 tuyến 4), tổng 103 đơn vị. Cuối năm có bộ chọn Tất cả/Tuyến 3/Tuyến 4 dưới ô tìm kiếm, lọc kết hợp, Check all chỉ đơn vị đang hiện, giữ lựa chọn khi chuyển tuyến.",
+  "notes": "Bản 0.79.1: Đồng bộ 118 đơn vị sống (/web_his/thietlapdonvi); Thêm/Sửa Tham số đơn vị hàng loạt + Rollback bền; Nhân viên đặt mật khẩu tùy chỉnh (mặc định Vnpt@năm, trống = His@2016) + đổi đơn vị nhanh; Thêm GCS-GCT-GNO (tự thêm tham số 86237/869994 nếu đơn vị thiếu); Tra cứu BN liên đơn vị chính xác (Ngoại trú + Nội trú + BA Ngoại trú, ngày vào/ra viện); Thông báo toàn tỉnh 118 đơn vị (vô hiệu lực TB cũ n-1, ghi đè tại 74066); Fix DMDC SYT, Ngoài DM BHYT, Side Panel tự gắn & gõ Telex tiếng Việt; kèm bản Userscript cho iPhone Safari.",
   "releasedAt": "2027-01-02",
-  "sha256": "1c65adad60447b2e24cdbd73b79b589f216624e74669be59ddb9e2c59c19b140",
+  "sha256": "da07ed447b319fdbfa6581d3a98a76e898116e44e5d39ed2045dfd1b774ee63d",
   "version": "0.79.0",
   "zipUrl": "https://github.com/Vinhdo5885/his-l3-tool-admin/releases/latest/download/His-L3-VDH-Tool-Chrome.zip"
 }

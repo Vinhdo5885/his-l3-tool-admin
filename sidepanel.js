@@ -13,6 +13,7 @@
   const INJECT_TYPE = "his-l3-vdh-tool.inject-bridge";
   const DMDC_IMPORT_TYPE = "his-l3-vdh-tool.dmdc-import";
   const NGOAIDM_IMPORT_TYPE = "his-l3-vdh-tool.ngoaidm-import";
+  const PARAM_IMPORT_TYPE = "his-l3-vdh-tool.param-import";
   const DOWNLOAD_TYPE = "his-l3-vdh-tool.download-file";
   const root = document.getElementById("ttt-sidepanel-root");
   let activeTabId = null;
@@ -26,7 +27,27 @@
   let filePickerOpen = false;
   let queuedSnapshot = null;
   let filePickerFocusTimer = null;
+  let isComposing = false;
+  let typingPauseTimer = null;
+  let typingPaused = false;
   const logLengths = {};
+
+  function flushQueuedSnapshot() {
+    if (filePickerOpen || isComposing || typingPaused) return;
+    if (queuedSnapshot) {
+      const snap = queuedSnapshot; queuedSnapshot = null;
+      renderSnapshot(snap);
+    }
+  }
+  function holdRenderWhileTyping() {
+    typingPaused = true;
+    if (typingPauseTimer) clearTimeout(typingPauseTimer);
+    typingPauseTimer = setTimeout(() => {
+      typingPaused = false;
+      typingPauseTimer = null;
+      flushQueuedSnapshot();
+    }, 500);
+  }
 
   function panelEl() { return root.querySelector("#ttt-panel"); }
   function pathOf(el) {
@@ -70,7 +91,10 @@
     const key = snapshot.html + "\u0000" +
       JSON.stringify(snapshot.fields || []);
     if (key === lastSnapshotKey && panelEl()) return;
-    if (filePickerOpen) { queuedSnapshot = snapshot; return; }
+    if (filePickerOpen || isComposing || typingPaused) {
+      queuedSnapshot = snapshot;
+      return;
+    }
     lastSnapshotKey = key;
     const focused = document.activeElement;
     const focusId = focused && focused.id ? focused.id : "";
@@ -151,7 +175,17 @@
     }
     return false;
   }
+  let connecting = false;
   async function connectActiveTab() {
+    if (connecting) return;
+    connecting = true;
+    try {
+      await _connectActiveTabInner();
+    } finally {
+      connecting = false;
+    }
+  }
+  async function _connectActiveTabInner() {
     let tab = null;
     try {
       const tabs = await chrome.tabs.query(
@@ -171,20 +205,27 @@
       return;
     }
     let res = await sendToTab({ type: CONNECT_TYPE });
-    // 0.75: tab mở trước khi cài/cập nhật addon chưa có content script:
-    // tự tiêm cầu nối + kết nối lại vài nhịp, không bắt tải lại trang.
-    for (let attempt = 0; attempt < 6 && (!res || !res.ok); attempt++) {
+    if (res && res.snapshot) renderSnapshot(res.snapshot);
+    // 0.75+: tab mở trước khi cài/cập nhật addon chưa có content script:
+    // tự tiêm cầu nối + kết nối lại ngay (không bắt tải lại trang F5).
+    let lastInjectErr = "";
+    for (let attempt = 0; attempt < 6 && (!res || !res.ok || !panelEl()); attempt++) {
       showStatus("Đang gắn vào trang HIS hiện tại…");
       try {
-        await chrome.runtime.sendMessage(
+        const inj = await chrome.runtime.sendMessage(
           { type: INJECT_TYPE, tabId: activeTabId });
-      } catch (_) { /* thử lại nhịp sau */ }
-      await new Promise((r) => setTimeout(r, 500));
+        if (inj && inj.ok === false && inj.error) lastInjectErr = inj.error;
+      } catch (e) {
+        lastInjectErr = e && e.message ? e.message : String(e);
+      }
+      await new Promise((r) => setTimeout(r, 250));
       res = await sendToTab({ type: CONNECT_TYPE });
+      if (res && res.snapshot) renderSnapshot(res.snapshot);
     }
-    if (!res || !res.ok) {
-      showStatus("Chưa gắn được vào tab HIS. Bấm lại icon " +
-        "His L3 - VDH Tool trên thanh công cụ.");
+    if (!panelEl() && (!res || !res.ok)) {
+      showStatus("Chưa gắn được vào tab HIS" +
+        (lastInjectErr ? " (" + lastInjectErr + ")" : "") +
+        ". Hãy bấm lại icon His L3 - VDH Tool hoặc F5 tab HIS.");
     }
   }
   chrome.runtime.onMessage.addListener((message, sender) => {
@@ -231,10 +272,10 @@
     if (el.id === "ttt-close") { window.close(); return; }
     if (el.tagName === "A" && el.getAttribute("href") &&
         el.getAttribute("href") !== "#") return; // link tải bản mới
-    if (el.tagName === "LABEL" && ["ttt-dmdc-file", "ttt-ngoaidm-file"].includes(el.getAttribute("for"))) {
+    if (el.tagName === "LABEL" && ["ttt-dmdc-file", "ttt-ngoaidm-file", "ttt-param-import-backup"].includes(el.getAttribute("for"))) {
       filePickerOpen = true; return;
     }
-    if (el.id === "ttt-dmdc-file" || el.id === "ttt-ngoaidm-file") {
+    if (el.id === "ttt-dmdc-file" || el.id === "ttt-ngoaidm-file" || el.id === "ttt-param-import-backup") {
       filePickerOpen = true; return;
     }
     e.preventDefault();
@@ -251,16 +292,57 @@
         previewKey: el.getAttribute("data-ngoaidm-preview") } });
       return;
     }
+    // Nếu người dùng bấm nút trong khi vừa gõ chữ, xả trạng thái gõ ngay
+    // để snapshot kết quả (VD bấm nút Tìm) được vẽ tức thì.
+    if (el.tagName === "BUTTON") {
+      isComposing = false;
+      typingPaused = false;
+      if (typingPauseTimer) { clearTimeout(typingPauseTimer); typingPauseTimer = null; }
+    }
     forward("click", el);
+  });
+  root.addEventListener("compositionstart", () => {
+    isComposing = true;
+  });
+  root.addEventListener("compositionend", (e) => {
+    isComposing = false;
+    const el = e.target;
+    if (el && "value" in el && el.type !== "checkbox" && el.type !== "radio" && el.type !== "file") {
+      holdRenderWhileTyping();
+      forward("input", el, { value: el.value });
+    } else {
+      flushQueuedSnapshot();
+    }
   });
   root.addEventListener("input", (e) => {
     const el = e.target;
     if (el.type === "checkbox" || el.type === "radio" ||
         el.type === "file") return;
+    // Bảo vệ bộ gõ tiếng Việt (Telex/VNI/macOS IME): hoãn dựng lại
+    // root.innerHTML trong lúc đang gõ để không cắt dấu / mất tổ hợp phím.
+    holdRenderWhileTyping();
+    if (e.isComposing || isComposing) return;
     forward("input", el, { value: el.value });
   });
   root.addEventListener("change", async (e) => {
     const el = e.target;
+    if (el.id === "ttt-param-import-backup" && el.files && el.files[0]) {
+      const file = el.files[0];
+      el.value = "";
+      finishFilePicker();
+      try {
+        const parsed = JSON.parse(await file.text());
+        await sendImport(PARAM_IMPORT_TYPE, {
+          items: Array.isArray(parsed && parsed.items) ? parsed.items : [],
+          fileName: file.name,
+        });
+      } catch (err) {
+        await sendImport(PARAM_IMPORT_TYPE, {
+          error: err && err.message ? err.message : String(err),
+        });
+      }
+      return;
+    }
     if (el.id === "ttt-ngoaidm-file" && el.files && el.files[0]) {
       const file = el.files[0];
       el.value = ""; // chọn lại cùng file vẫn kích hoạt change
@@ -314,8 +396,13 @@
         return;
       }
     }
-    if (e.target.id === "ttt-staff-search") {
-      forward("keydown", e.target, { key: e.key });
+    if (e.target.id === "ttt-staff-search" || e.target.id === "ttt-ps-query") {
+      if (e.key === "Enter") {
+        isComposing = false;
+        typingPaused = false;
+        if (typingPauseTimer) { clearTimeout(typingPauseTimer); typingPauseTimer = null; }
+      }
+      forward("keydown", e.target, { key: e.key, value: e.target.value });
     }
   });
   root.addEventListener("mousedown", (e) => {
@@ -351,10 +438,11 @@
     });
   }
   connectActiveTab();
-  setInterval(() => {
+  setInterval(async () => {
     // Heartbeat giữ trạng thái Side Panel đang mở ở tab HIS; snapshot
-    // cũ quá lâu thì kết nối lại (tab vừa chuyển trang).
-    sendToTab({ type: CONNECT_TYPE });
-    if (Date.now() - lastSnapshotAt > 6000) connectActiveTab();
-  }, 2500);
+    // cũ quá lâu hoặc chưa dựng panel thì kết nối lại ngay.
+    const res = await sendToTab({ type: CONNECT_TYPE });
+    if (res && res.snapshot && !panelEl()) renderSnapshot(res.snapshot);
+    if (!panelEl() || Date.now() - lastSnapshotAt > 6000) connectActiveTab();
+  }, 2000);
 })();

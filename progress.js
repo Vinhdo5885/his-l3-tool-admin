@@ -17,6 +17,7 @@ const RUN_FEATURES = {
   dmdc: "Dược — Thêm thuốc DMDC SYT",
   ngoaidm: "Dược — Thêm Dược vật tư ngoài DM BHYT",
   yearend: "Cuối năm — Tạo quyển số giấy nghỉ ốm",
+  params: "Tham số — Thêm / Sửa tham số đơn vị",
 };
 
 function createRunProgress(feature, total) {
@@ -83,7 +84,7 @@ function runErrorFileName(feature, date) {
     pad(d.getSeconds());
   const slug = { staff: "nhan-vien-reset", interaction: "duoc-tuong-tac",
     dmdc: "duoc-dmdc-syt", ngoaidm: "duoc-vat-tu-ngoai-dm", yearend: "cuoi-nam-quyen",
-    all: "tat-ca" }[feature] || "loi";
+    params: "tham-so-don-vi", all: "tat-ca" }[feature] || "loi";
   return "His-L3-loi-" + slug + "-" + stamp + ".csv";
 }
 function runErrorCount(runs) {

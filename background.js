@@ -103,7 +103,8 @@ try {
 const PANEL_SCRIPT_FILES = [
   "synonyms.js", "data-byt.js", "matcher.js", "update.js", "session.js",
   "form.js", "logo-data.js", "staff.js", "yearend-units.js",
-  "yearend.js", "dmdc.js", "ngoaidm.js", "progress.js", "audit.js", "content.js",
+  "yearend.js", "dmdc.js", "ngoaidm.js", "param.js", "patient-search.js",
+  "notice.js", "progress.js", "audit.js", "content.js",
 ];
 async function injectBridge(tabId) {
   try {
@@ -115,6 +116,26 @@ async function injectBridge(tabId) {
     target: { tabId }, files: PANEL_SCRIPT_FILES,
   });
 }
+// Tự gắn cầu nối vào mọi tab HIS đang mở khi cài mới / Reload tiện ích
+// để người dùng bật Side Panel là hiện giao diện ngay, không phải F5.
+async function injectOpenHisTabs() {
+  try {
+    if (!chrome.tabs || !chrome.tabs.query) return;
+    const tabs = await chrome.tabs.query({ url: "*://*/web_his/*" });
+    for (const tab of tabs || []) {
+      if (tab && tab.id !== undefined) {
+        injectBridge(tab.id).catch(() => {});
+      }
+    }
+  } catch (_) { /* bỏ qua */ }
+}
+try {
+  if (chrome.runtime && chrome.runtime.onInstalled) {
+    chrome.runtime.onInstalled.addListener(() => {
+      injectOpenHisTabs();
+    });
+  }
+} catch (_) { /* bỏ qua */ }
 try {
   if (chrome.action && chrome.action.onClicked) {
     chrome.action.onClicked.addListener((tab) => {
@@ -126,7 +147,13 @@ try {
         if (opened && opened.catch) opened.catch(() => {});
       } catch (_) { /* panel có thể đã mở */ }
       if (/\/web_his\//.test(tab.url || "")) {
-        injectBridge(tab.id).catch(() => {});
+        injectBridge(tab.id).then(() => {
+          try {
+            chrome.tabs.sendMessage(tab.id, {
+              type: "his-l3-vdh-tool.sidepanel-connect",
+            }).catch(() => {});
+          } catch (_) {}
+        }).catch(() => {});
       }
     });
   }

@@ -3976,7 +3976,7 @@ async function checkAsync(name, fn) {
     const css = fs.readFileSync(path.join(root, "panel.css"), "utf8");
     for (const text of ['railBtn("staff", ICONS.users, "Nhân viên"',
       'railBtn("drug", ICONS.pill, "Dược"',
-      'railBtn("yearend", ICONS.calendar, "Cuối năm"',
+      'railBtn("yearend", ICONS.calendar, "Thêm GCS-GCT-GNO"',
       'aria-label="Nhiệm vụ"', 'aria-label="Bắt API"',
       'aria-live="polite"', 'role="status"',
       "aria-controls", "aria-expanded", "ttt-spinner"]) {

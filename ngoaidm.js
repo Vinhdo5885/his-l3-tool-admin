@@ -37,15 +37,31 @@ const NGOAIDM_COLUMNS = [
   { key: "ngoaiDanhMuc", label: "Ngoài danh mục", example: "Có" },
 ];
 const NGOAIDM_REQUIRED = NGOAIDM_COLUMNS.filter((c) => c.required);
-// 13 Loại vật tư thật trên form (khảo sát 01/01/2027) — sheet2 file mẫu.
-const NGOAIDM_LOAI_VAT_TU = ["Dược liệu YHCTR", "Dịch truyền", "Hóa chất",
-  "Thuốc Thường", "Thuốc dịch truyền", "Thuốc gây nghiện",
-  "Thuốc hướng tâm thần (Tiền chất)", "Vaccin", "Vật tư",
-  "Vật tư hóa chất xét nghiệm", "Vật tư thay thế", "Vật tư tiêu hao",
-  "Y dụng cụ"];
-// 4 giá trị Là thuốc thật trên form — sheet3 file mẫu.
-const NGOAIDM_LA_THUOC = ["Thuốc tân dược", "Chế phẩm YHCT",
-  "Vị thuốc YHCT", "Vật tư y tế"];
+// 13 Loại vật tư thật trên form (xác minh từ <select id="MaLoaiVatTu">).
+const NGOAIDM_LOAI_VAT_TU_CODES = {
+  "Dược liệu YHCTR": "VT",
+  "Dịch truyền": "DICHTRUYEN",
+  "Hóa chất": "HC",
+  "Thuốc Thường": "TH",
+  "Thuốc dịch truyền": "ALLTHUOC",
+  "Thuốc gây nghiện": "TH_NGHIEN",
+  "Thuốc hướng tâm thần (Tiền chất)": "TH_HTT",
+  "Vaccin": "Vaccin",
+  "Vật tư": "ALLVATTU",
+  "Vật tư hóa chất xét nghiệm": "VT_HCXN",
+  "Vật tư thay thế": "VT_TT",
+  "Vật tư tiêu hao": "VT_TH",
+  "Y dụng cụ": "YDC",
+};
+const NGOAIDM_LOAI_VAT_TU = Object.keys(NGOAIDM_LOAI_VAT_TU_CODES);
+// 4 giá trị Là thuốc thật trên form (xác minh từ <select id="lathuoc">).
+const NGOAIDM_LA_THUOC_CODES = {
+  "Thuốc tân dược": "1",
+  "Chế phẩm YHCT": "0",
+  "Vị thuốc YHCT": "2",
+  "Vật tư y tế": "3",
+};
+const NGOAIDM_LA_THUOC = Object.keys(NGOAIDM_LA_THUOC_CODES);
 
 function ngoaidmNormHeader(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
@@ -366,14 +382,31 @@ function ngoaidmYesNo(v, fallback) {
   return !!fallback;
 }
 
-// Payload API Thêm (HAR 18:24): 20 trường nối ``` + sothau riêng.
+// Payload API Thêm (HAR 18:24 + source HIS): 20 trường nối ``` + sothau riêng.
 // codes: {nhom, dvtt, nhaSx, nuocSx, laThuoc} đã tra mã thật.
+// HIS: TenVatTu và HoatChat đổi "+" -> "%2B"; DonGia_BV và MaLoaiHinh phải là số.
+function ngoaidmNormalizeNumber(v) {
+  const s = String(v === null || v === undefined ? "" : v).trim()
+    .replace(/\s/g, "");
+  if (!s) return "";
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) {
+    return s.replace(/\./g, "").replace(",", ".");
+  }
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) {
+    return s.replace(/,/g, "");
+  }
+  return s.replace(",", ".");
+}
 function ngoaidmAddPayload(row, codes) {
-  const t = (v) => String(v === null || v === undefined ? "" : v).trim();
-  const price = t(row.donGiaBv).replace(/\s/g, "").replace(/,(?=\d{3}(\D|$))/g, "");
-  const fields = ["0", t(codes.nhom), t(codes.dvtt), t(row.tenVatTu),
-    t(row.hoatChat), t(row.hamLuong), t(row.donViTinh), t(row.cachSuDung),
-    t(row.ghiChu), price, t(row.loaiHinh) || "1", t(codes.nhaSx),
+  const t = (v) => String(v === null || v === undefined ? "" : v).trim()
+    .replace(/```/g, "");
+  const escPlus = (v) => t(v).replace(/\+/g, "%2B");
+  const price = ngoaidmNormalizeNumber(row.donGiaBv);
+  const loaiHinhRaw = ngoaidmNormalizeNumber(row.loaiHinh);
+  const loaiHinh = /^\d+(\.\d+)?$/.test(loaiHinhRaw) ? loaiHinhRaw : "1";
+  const fields = ["0", t(codes.nhom), t(codes.dvtt), escPlus(row.tenVatTu),
+    escPlus(row.hoatChat), t(row.hamLuong), t(row.donViTinh), t(row.cachSuDung),
+    t(row.ghiChu), price, loaiHinh, t(codes.nhaSx),
     t(codes.nuocSx), "1", ngoaidmYesNo(row.tamNgung, false) ? "true" : "false",
     t(row.soGiayPhep), t(row.quyCach), t(row.dangThuoc), "0",
     t(codes.laThuoc) || "1"];
@@ -478,18 +511,20 @@ async function ngoaidmParseXlsx(arrayBuffer) {
 }
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { NGOAIDM_COLUMNS, NGOAIDM_REQUIRED,
-    NGOAIDM_LOAI_VAT_TU, NGOAIDM_LA_THUOC, ngoaidmColumnHeader,
+    NGOAIDM_LOAI_VAT_TU, NGOAIDM_LOAI_VAT_TU_CODES,
+    NGOAIDM_LA_THUOC, NGOAIDM_LA_THUOC_CODES, ngoaidmColumnHeader,
     ngoaidmTemplateSheets, ngoaidmTemplateXlsx, ngoaidmBytesToBase64,
     ngoaidmTemplateCsv, ngoaidmParseCsv, ngoaidmRowsFromArrays,
     ngoaidmValidateRow, ngoaidmCounts, ngoaidmFormValues,
     ngoaidmExistingKey, ngoaidmYesNo, ngoaidmNormHeader,
-    ngoaidmAddPayload, ngoaidmAddResult };
+    ngoaidmNormalizeNumber, ngoaidmAddPayload, ngoaidmAddResult };
 }
 Object.assign(globalThis, { NGOAIDM_COLUMNS, NGOAIDM_REQUIRED,
-  NGOAIDM_LOAI_VAT_TU, NGOAIDM_LA_THUOC, ngoaidmColumnHeader,
+  NGOAIDM_LOAI_VAT_TU, NGOAIDM_LOAI_VAT_TU_CODES,
+  NGOAIDM_LA_THUOC, NGOAIDM_LA_THUOC_CODES, ngoaidmColumnHeader,
   ngoaidmTemplateSheets, ngoaidmTemplateXlsx, ngoaidmBytesToBase64,
   ngoaidmTemplateCsv, ngoaidmParseCsv, ngoaidmRowsFromArrays,
   ngoaidmValidateRow, ngoaidmCounts, ngoaidmFormValues,
   ngoaidmExistingKey, ngoaidmYesNo, ngoaidmParseXlsx,
-  ngoaidmAddPayload, ngoaidmAddResult });
+  ngoaidmNormalizeNumber, ngoaidmAddPayload, ngoaidmAddResult });
 }

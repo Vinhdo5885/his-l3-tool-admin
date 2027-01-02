@@ -25,6 +25,8 @@ const HIS_ROUTES = {
   ngoaidm: "/web_his/duocvattungoaidm",
   manufacturer: "/web_his/duoc_nhasx",
   yearend: "/web_his/dm_laigiaynghiom",
+  params: "/web_his/cauhinhhoadondientu",
+  notice: "/web_his/dmthongbao",
 };
 const AUTO_RUN_KEY = "hisL3ToolAdmin.autoRunCatalog";
 const STAFF_AUTO_RUN_KEY = "hisL3ToolAdmin.autoRunStaff";
@@ -133,17 +135,22 @@ function createMessageStorageArea(sendMessage) {
 
 function pageKindFromPath(pathname) {
   const path = String(pathname || "");
-  if (path.includes("//")) return null;
+  // Không chạy dạng // ở 3 route đặc quyền (chống vượt phân quyền).
+  if (/^\/web_his\/\/+(?:duocvattu|dmtuongtacthuoc|nhanvien)\/?$/i.test(path)) {
+    return null;
+  }
   if (/^\/web_his\/duocvattu\/?$/.test(path)) return "catalog";
   if (/^\/web_his\/dmtuongtacthuoc\/?$/.test(path)) return "interaction";
   if (/^\/web_his\/dmdc_vattu_soyte\/?$/.test(path)) return "dmdc";
   if (/^\/web_his\/duocvattungoaidm\/?$/.test(path)) return "ngoaidm";
   if (/^\/web_his\/nhanvien\/?$/.test(path)) return "staff";
   if (/^\/web_his\/dm_laigiaynghiom\/?$/.test(path)) return "yearend";
+  if (/^\/web_his\/cauhinhhoadondientu\/?$/.test(path)) return "params";
+  if (/^\/web_his\/dmthongbao\/?$/.test(path)) return "notice";
   if (/^\/web_his\/duoc_nhasx\/?$/.test(path)) return "manufacturer";
-  // 0.61: mọi trang HIS còn lại vẫn hiện sidebar (kind "other");
-  // trước đây trả null nên content thoát sớm, không panel/danh sách.
-  if (/^\/web_his\/[^/]+\/?$/.test(path)) return "other";
+  // 0.61+: mọi trang HIS còn lại (kể cả /web_his/, menu HIS mở dạng
+  // /web_his//tiepnhannhapvien hoặc đường dẫn con) vẫn hiện sidebar (kind "other").
+  if (/^\/web_his(\/|$)/i.test(path)) return "other";
   return null;
 }
 
@@ -155,6 +162,12 @@ function screenLabel(kind) {
   if (kind === "staff") return "Đang ở màn hình: DM - Nhân viên";
   if (kind === "yearend") {
     return "Đang ở màn hình: Quyển lai giấy nghỉ ốm";
+  }
+  if (kind === "params") {
+    return "Đang ở màn hình: Tham số đơn vị (HĐĐT)";
+  }
+  if (kind === "notice") {
+    return "Đang ở màn hình: Danh mục thông báo";
   }
   if (kind === "manufacturer") return "Đang ở màn hình: Nhà sản xuất";
   if (kind === "other") return "Đang ở màn hình HIS";

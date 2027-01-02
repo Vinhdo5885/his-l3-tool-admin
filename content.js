@@ -34,10 +34,16 @@
   // lại, listener bản mới nhận lệnh toggle. Thư viện đã bọc IIFE guard
   // nên tiêm lại không khai báo trùng const SYNONYMS/BYT_PAIRS/...
   const existingPanel = document.getElementById("ttt-panel");
-  if (existingPanel &&
-      globalThis.__hisL3VdhToolContentVersion === "0.79.0") return;
+  if ((existingPanel || globalThis.__hisL3VdhToolContentActive) &&
+      globalThis.__hisL3VdhToolContentVersion === "0.79.0") {
+    if (typeof globalThis.__hisL3VdhToolReconnect === "function") {
+      globalThis.__hisL3VdhToolReconnect();
+    }
+    return;
+  }
   if (existingPanel) existingPanel.remove();
   globalThis.__hisL3VdhToolContentVersion = "0.79.0";
+  globalThis.__hisL3VdhToolContentActive = true;
 
   const state = {
     pageKind,
@@ -100,6 +106,25 @@
     yearEndOriginUnit: "",
     yearEndSelected: new Set(),
     yearEndFiltered: [],
+    paramUnits: [],
+    paramUnitsLoaded: false,
+    paramUnitsLoading: false,
+    paramSelected: new Set(),
+    paramFiltered: [],
+    paramRunning: false,
+    paramPaused: false,
+    paramStopped: false,
+    paramFailed: 0,
+    paramTaskText: "",
+    paramImportedHistory: {},
+    psRunning: false,
+    psStopped: false,
+    psResults: [],
+    psSearchType: "bhyt",
+    noticeRunning: false,
+    noticeLoaded: false,
+    noticeActiveList: [],
+    noticeBanner: "",
     yearEndRoute: 0,
     yearEndLoaded: false,
     yearEndLoading: false,
@@ -137,6 +162,7 @@
       dmdc: createRunProgress("dmdc", 0),
       ngoaidm: createRunProgress("ngoaidm", 0),
       yearend: createRunProgress("yearend", 0),
+      params: createRunProgress("params", 0),
     },
   };
 
@@ -176,6 +202,7 @@
   const SIDEPANEL_COPY_TYPE = "his-l3-vdh-tool.sidepanel-copy";
   const DMDC_IMPORT_TYPE = "his-l3-vdh-tool.dmdc-import";
   const NGOAIDM_IMPORT_TYPE = "his-l3-vdh-tool.ngoaidm-import";
+  const PARAM_IMPORT_TYPE = "his-l3-vdh-tool.param-import";
   const DOWNLOAD_TYPE = "his-l3-vdh-tool.download-file";
   let snapshotTimer = null;
   function panelSnapshot() {
@@ -250,7 +277,39 @@
       el.value = payload.value;
     }
     if (type === "click") {
-      el.click();
+      // Trong Chrome, el.click() trên checkbox/label thuộc cây DOM
+      // detached (#ttt-panel không gắn vào document.body) đổi .checked
+      // nhưng KHÔNG phát sự kiện "change"! Tự phát "change" đúng 1 lần.
+      const toggleEl = (el.tagName === "INPUT" &&
+        (el.type === "checkbox" || el.type === "radio")) ? el
+        : (el.tagName === "LABEL"
+          ? el.querySelector('input[type="checkbox"], input[type="radio"]')
+          : null);
+      if (toggleEl && !toggleEl.disabled) {
+        if (toggleEl.type === "radio") {
+          const groupName = toggleEl.name;
+          if (groupName && els.panel) {
+            els.panel.querySelectorAll('input[type="radio"][name="' + groupName + '"]')
+              .forEach((r) => { r.checked = (r === toggleEl); });
+          } else {
+            toggleEl.checked = true;
+          }
+          toggleEl.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          let changed = false;
+          const mark = () => { changed = true; };
+          toggleEl.addEventListener("change", mark, { once: true });
+          const before = toggleEl.checked;
+          el.click();
+          toggleEl.removeEventListener("change", mark);
+          if (toggleEl.checked === before) toggleEl.checked = !before;
+          if (!changed) {
+            toggleEl.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      } else {
+        el.click();
+      }
     } else if (type === "keydown") {
       el.dispatchEvent(new KeyboardEvent("keydown",
         { key: payload.key || "", bubbles: true, cancelable: true }));
@@ -261,6 +320,7 @@
     return true;
   }
   function onSidepanelConnected() {
+    if (!els.panel) buildPanel();
     state.sidepanelConnected = true;
     setPanelVisible(true);
     sendPanelSnapshot();
@@ -314,7 +374,7 @@
           sender.id !== chrome.runtime.id) return false;
       if (message.type === SIDEPANEL_CONNECT_TYPE) {
         onSidepanelConnected();
-        sendResponse({ ok: true, pageKind });
+        sendResponse({ ok: true, pageKind, snapshot: panelSnapshot() });
         return false;
       }
       if (message.type === DMDC_IMPORT_TYPE) {
@@ -325,6 +385,29 @@
       if (message.type === NGOAIDM_IMPORT_TYPE) {
         state.sidepanelConnected = true; setPanelVisible(true);
         handleNgoaidmImport(message.payload || {});
+        sendResponse({ ok: true }); return false;
+      }
+      if (message.type === PARAM_IMPORT_TYPE) {
+        state.sidepanelConnected = true; setPanelVisible(true);
+        const p = message.payload || {};
+        if (p.error) {
+          if (els.paramMessage) els.paramMessage.textContent = "File backup không hợp lệ: " + p.error;
+        } else {
+          let loaded = 0;
+          for (const d of (p.items || [])) {
+            if (!d || !d.maThamSo || !d.dvtt) continue;
+            const code = String(d.maThamSo).trim();
+            if (!state.paramImportedHistory[code]) state.paramImportedHistory[code] = {};
+            state.paramImportedHistory[code][String(d.dvtt).trim()] = d;
+            loaded++;
+          }
+          if (els.paramMessage) {
+            els.paramMessage.textContent = "Đã nạp " + loaded +
+              " bản ghi backup Rollback từ " + (p.fileName || "file backup") + ".";
+          }
+        }
+        setActiveModule("params");
+        renderParamUnits();
         sendResponse({ ok: true }); return false;
       }
       if (message.type === SIDEPANEL_EVENT_TYPE) {
@@ -412,6 +495,7 @@
     path + "</svg>";
   const ICONS = {
     chevron: svgIcon('<path d="m9 5 7 7-7 7"/>'),
+    sliders: svgIcon('<path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4"/>'),
     collapse: svgIcon('<path d="m14 5-7 7 7 7"/>'),
     sun: svgIcon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
     moon: svgIcon('<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/>'),
@@ -433,6 +517,7 @@
     tasks: svgIcon('<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>'),
     activity: svgIcon('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'),
     book: svgIcon('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5Z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>'),
+    bell: svgIcon('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'),
   };
 
   // ---------- Nhận diện trang ----------
@@ -1028,13 +1113,16 @@
     }
   }
   function setActiveModule(group) {
-    if (!["staff", "drug", "yearend"].includes(group)) return;
+    if (!["staff", "drug", "yearend", "params", "patientSearch", "notice"].includes(group)) return;
     state.activeModule = group;
     if (!els.panel) return;
     const sections = {
       staff: els.panel.querySelector("#ttt-staff-section"),
       drug: els.panel.querySelector("#ttt-drug-section"),
       yearend: els.panel.querySelector("#ttt-yearend-section"),
+      params: els.panel.querySelector("#ttt-params-section"),
+      patientSearch: els.panel.querySelector("#ttt-patient-section"),
+      notice: els.panel.querySelector("#ttt-notice-section"),
     };
     for (const [name, section] of Object.entries(sections)) {
       if (section) section.hidden = name !== group;
@@ -1044,16 +1132,42 @@
         btn.setAttribute("aria-current", "page");
       } else btn.removeAttribute("aria-current");
     });
-    for (const name of ["staff", "drug", "yearend"]) {
+    for (const name of ["staff", "drug", "yearend", "params", "patientSearch", "notice"]) {
       const bar = els.panel.querySelector("#ttt-action-" + name);
       if (bar) bar.hidden = name !== group;
     }
     markActiveFunction();
-    if (group === "yearend") {
+    if (group === "staff") {
+      renderStaffUnitSelect();
+      if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+        loadParamUnitsList().catch(() => {});
+      }
+    } else if (group === "patientSearch") {
+      if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+        loadParamUnitsList().catch(() => {});
+      }
+    } else if (group === "notice") {
+      if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+        loadParamUnitsList().then(() => {
+          if (!state.noticeLoaded && !state.noticeRunning) scanNoticesFromPanel().catch(() => {});
+        }).catch(() => {});
+      } else if (!state.noticeLoaded && !state.noticeRunning) {
+        scanNoticesFromPanel().catch(() => {});
+      }
+    } else if (group === "yearend") {
       renderYearEndUnits();
+      if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+        loadParamUnitsList().catch(() => {});
+      }
       if (!state.yearEndLoaded && !state.yearEndLoading &&
           pageKind === "yearend") {
         loadYearEnd().catch(() => {});
+      }
+    } else if (group === "params") {
+      loadAuditLog().then(() => renderParamUnits()).catch(() => {});
+      renderParamUnits();
+      if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+        loadParamUnitsList().catch(() => {});
       }
     }
     renderChrome();
@@ -1100,6 +1214,18 @@
   function auditStorage() {
     return (typeof chrome !== "undefined" && chrome.storage &&
       chrome.storage.local) ? chrome.storage.local : null;
+  }
+  function saveAuditLogNow() {
+    state.auditEntries = trimAuditEntries(state.auditEntries);
+    state.auditTasks = trimAuditTasks(state.auditTasks);
+    const store = auditStorage();
+    if (!store) return;
+    if (auditSaveTimer) { clearTimeout(auditSaveTimer); auditSaveTimer = null; }
+    try {
+      const done = store.set({ [AUDIT_STORAGE_KEY]: {
+        entries: state.auditEntries, tasks: state.auditTasks } });
+      if (done && done.catch) done.catch(() => {});
+    } catch (_) { /* log là phụ, không phá luồng chính */ }
   }
   function saveAuditLog() {
     state.auditEntries = trimAuditEntries(state.auditEntries);
@@ -1209,7 +1335,7 @@
       detail: entry.canRollback
         ? "Rollback được (có trạng thái trước)."
         : "Không rollback tự động: " + entry.reason, ok: true });
-    saveAuditLog(); renderAudit();
+    saveAuditLogNow(); renderAudit();
     return entry;
   }
   // Gọi fetch có ghi log request/response đã che nhạy cảm.
@@ -1361,11 +1487,66 @@
       return "Chưa check mục nào. Check từng mục rollback được ở trên " +
         "rồi bấm Xem trước rollback.";
     }
+    if (task.feature === "params") {
+      const steps = planParamRollback(selected);
+      return "Xem trước rollback " + selected.length + " đơn vị (" +
+        steps.length + " bước, đọc lại kiểm chứng từng bước):\n" +
+        steps.map((st, i) => (i + 1) + ". " + st.label).join("\n");
+    }
     const steps = planYearEndRollback(selected);
     return "Xem trước rollback " + selected.length + " mục, " +
       steps.length + " bước (đọc lại kiểm chứng từng bước, khôi phục " +
       "đơn vị gốc sau cùng):\n" +
       steps.map((st, i) => (i + 1) + ". " + st.label).join("\n");
+  }
+  async function rollbackParamTask(task) {
+    const selected = (task.rollbackItems || []).filter((i) =>
+      i.canRollback && !i.rolledBack &&
+      state.auditRollbackSelected.has(task.id + "|" + i.key));
+    if (!selected.length || state.auditBusy) return false;
+    const steps = planParamRollback(selected);
+    if (!window.confirm("Rollback " + selected.length + " đơn vị?\n" +
+        steps.map((st) => "- " + st.label).join("\n"))) return false;
+    state.auditBusy = true;
+    state.auditFeatureOverride = "rollback";
+    const rbTask = startAuditTask("rollback",
+      "Rollback tác vụ " + task.id, task.title);
+    const origin = window.location.origin;
+    let allOk = true;
+    try {
+      for (const item of selected) {
+        const d = item.data || {};
+        try {
+          const res = await rollbackUnitParam({
+            fetchFn: paramAuditFetch, origin,
+            dvtt: d.dvtt, maThamSo: d.maThamSo,
+            action: d.action, oldValue: d.oldValue, newValue: d.newValue,
+            force: false,
+          });
+          item.rolledBack = true;
+          state.auditRollbackSelected.delete(task.id + "|" + item.key);
+          addAudit({ feature: "rollback", kind: "rollback",
+            taskId: rbTask.id, label: "Rollback: " + item.label,
+            detail: "Kết quả: " + res.status + " (→ " +
+              (res.to !== undefined ? res.to : res.targetValue) + ")",
+            ok: true });
+        } catch (e) {
+          allOk = false;
+          addAudit({ feature: "rollback", kind: "rollback",
+            taskId: rbTask.id, label: "Rollback lỗi: " + item.label,
+            detail: e && e.message ? e.message : String(e), ok: false });
+        }
+      }
+      task.rollbackStatus = allOk ? "rolled-back" : "rollback-partial";
+    } finally {
+      state.auditFeatureOverride = "";
+      finishAuditTask("rollback", allOk ? "done" : "error",
+        "Rollback tác vụ " + task.id + ": " +
+        (allOk ? "thành công" : "có lỗi/xung đột"));
+      state.auditBusy = false;
+      saveAuditLogNow(); renderAudit();
+    }
+    return allOk;
   }
   // Rollback Cuối năm: từng mục đã check, xem trước + xác nhận ở UI,
   // kiểm trạng thái hiện tại khớp trạng thái sau chạy mới ghi (lệch
@@ -1564,10 +1745,23 @@
       dmdc: ["#ttt-dmdc-progress", "#ttt-task-dmdc-meta"],
       ngoaidm: ["#ttt-ngoaidm-progress", "#ttt-task-ngoaidm-meta"],
       yearend: ["#ttt-yearend-progress", "#ttt-task-yearend-meta"],
+      params: ["#ttt-param-progress", null],
     };
     for (const [feature, ids] of Object.entries(map)) {
       const run = state.runs[feature];
+      if (!run) continue;
       const text = runProgressText(run);
+      const pct = run.total > 0
+        ? Math.min(100, Math.round((run.done / run.total) * 100)) : 0;
+      els.panel.querySelectorAll('[data-pbar="' + feature + '"]').forEach((bar) => {
+        bar.hidden = !(run.running || run.finished) || !run.total;
+        const fill = bar.querySelector(".ttt-pbar-fill");
+        if (fill) {
+          fill.style.width = pct + "%";
+          fill.classList.toggle("ttt-pbar-err", !!run.failed);
+          fill.classList.toggle("ttt-pbar-ok", !run.failed && run.finished);
+        }
+      });
       for (const id of ids) {
         if (!id) continue;
         const el = els.panel.querySelector(id);
@@ -1666,6 +1860,14 @@
     } else if (state.yearEndRunning) {
       summary = els.yearEndProgress && els.yearEndProgress.textContent
         ? els.yearEndProgress.textContent : "Đang tạo quyển…";
+    } else if (state.activeModule === "params") {
+      const unitsTotal = (state.paramUnits.length ? state.paramUnits : yearEndUnits()).length;
+      if (state.paramRunning && els.paramProgress) {
+        summary = els.paramProgress.textContent || "Đang chạy tham số…";
+      } else {
+        summary = "Đã chọn " + fmt(state.paramSelected.size) + "/" +
+          fmt(unitsTotal) + " đơn vị";
+      }
     } else if (state.yearEndStep === 3 && state.yearEndLastResult) {
       const r = state.yearEndLastResult;
       summary = "Thành công " + fmt(r.success) + " · Đã có " +
@@ -1771,7 +1973,7 @@
   }
   async function navigateToFeature(kind) {
     const moduleOf = { staff: "staff", yearend: "yearend",
-      interaction: "drug", dmdc: "drug", ngoaidm: "drug",
+      params: "params", interaction: "drug", dmdc: "drug", ngoaidm: "drug",
       manufacturer: "drug" };
     if (!moduleOf[kind]) return false;
     if (kind === "manufacturer") {
@@ -1822,15 +2024,19 @@
     if (els.add) els.add.hidden = dmdc || ngoaidm;
     if (els.pause) els.pause.hidden = dmdc || ngoaidm || !state.bulkRunning;
     if (els.dmdcStart) els.dmdcStart.hidden = !dmdc;
-    if (els.dmdcAddOne) els.dmdcAddOne.hidden = !dmdc || !state.dmdcPreviewKey;
+    if (els.dmdcAddOne) els.dmdcAddOne.hidden = true;
     if (els.dmdcPause) els.dmdcPause.hidden = !dmdc || !state.dmdcRunning;
-    if (els.dmdcStop) els.dmdcStop.hidden = !dmdc || !state.dmdcRunning;
+    if (els.dmdcStop) {
+      els.dmdcStop.hidden = !dmdc;
+      els.dmdcStop.disabled = !state.dmdcRunning;
+    }
     if (els.ngoaidmStart) els.ngoaidmStart.hidden = !ngoaidm;
     if (els.ngoaidmPause) {
       els.ngoaidmPause.hidden = !ngoaidm || !state.ngoaidmRunning;
     }
     if (els.ngoaidmStop) {
-      els.ngoaidmStop.hidden = !ngoaidm || !state.ngoaidmRunning;
+      els.ngoaidmStop.hidden = !ngoaidm;
+      els.ngoaidmStop.disabled = !state.ngoaidmRunning;
     }
     markActiveFunction();
     renderChrome(); schedulePanelSnapshot();
@@ -1980,43 +2186,83 @@
       " vào form HIS…";
     schedulePanelSnapshot();
     const loaiLabel = dmdcLoaiLabel(row);
+    const wantLoaiCode = row.loai === "YHCT" ? "0" : "1";
     let loaiOk = false;
-    document.querySelectorAll("select").forEach((sel) => {
-      if (loaiOk || (sel.closest && sel.closest("#ttt-panel"))) return;
-      const opts = [...sel.options];
-      if (!opts.some((o) => /YHCT|tân dược/i.test(o.textContent))) return;
-      const opt = opts.find((o) => o.textContent.trim() === loaiLabel);
-      if (opt) { setHisFieldQuiet(sel, opt.value, true); loaiOk = true; }
-    });
-    if (loaiOk) await sleep(450);
+    let loaiChanged = false;
+    const loaiSel = document.getElementById("lathuoc_syt") ||
+      [...document.querySelectorAll("select")].find((sel) =>
+        !(sel.closest && sel.closest("#ttt-panel")) &&
+        [...sel.options].some((o) => /YHCT|tân dược/i.test(o.textContent)));
+    if (loaiSel) {
+      const opt = [...loaiSel.options].find((o) =>
+        String(o.value) === wantLoaiCode || o.textContent.trim() === loaiLabel);
+      if (opt) {
+        loaiChanged = String(loaiSel.value) !== String(opt.value);
+        if (loaiChanged) setHisFieldQuiet(loaiSel, opt.value, true);
+        loaiOk = true;
+      }
+    }
+    if (loaiChanged) await sleep(500);
+    // Ưu tiên tìm đúng theo id/name của form#vattu_syt TRƯỚC (tránh
+    // findHisFieldByLabel khớp nhầm nhãn con như "Hoạt chất" -> "Mã
+    // hoạt chất", "Hãng sản xuất" -> input hidden #hsx_syt).
+    const findDmdcInput = (id, label) => {
+      const byId = document.getElementById(id);
+      if (byId && !(byId.closest && byId.closest("#ttt-panel"))) return byId;
+      const byName = document.querySelector('form#vattu_syt [name="' + id + '"]') ||
+        document.querySelector('[name="' + id + '"]');
+      if (byName && !(byName.closest && byName.closest("#ttt-panel"))) return byName;
+      return findHisFieldByLabel(label);
+    };
     const values = dmdcFormValues(row);
     const fillOnce = () => {
       for (const [id, label, value] of values) {
-        const el = findHisFieldByLabel(label) ||
-          document.getElementById(id) ||
-          document.querySelector('[name="' + id + '"]');
+        const el = findDmdcInput(id, label);
         if (el && !(el.closest && el.closest("#ttt-panel"))) {
           setHisFieldQuiet(el, value, false);
         }
       }
     };
     fillOnce();
-    await sleep(450);
+    // Tra sẵn mã ẩn #hsx_syt và #nsx_syt (chỉ đọc API, không thêm mới
+    // hãng ở bước điền thử) để nếu người dùng bấm Thêm trên form HIS
+    // sẽ không bị báo "Chưa nhập hãng sản xuất / nhà sản xuất!".
+    try {
+      const hsxEl = document.getElementById("hsx_syt");
+      if (hsxEl) {
+        hsxEl.value = "";
+        if (row.nhaSx) {
+          const maHang = await dmdcLookup("/web_his/dmdc_vattu_soyte_hangsx",
+            row.nhaSx, "TEN_HANG_SX", "MA_HANG_SX", "1");
+          hsxEl.value = String(maHang);
+        }
+      }
+    } catch (_) { /* hãng chưa có: để trống, guard nút Thêm sẽ tự thêm khi bấm */ }
+    try {
+      const nsxEl = document.getElementById("nsx_syt");
+      if (nsxEl) {
+        nsxEl.value = "";
+        if (row.nuocSx) {
+          const maNuoc = await dmdcLookup("/web_his/dmdc_vattu_soyte_nuocsx",
+            row.nuocSx, "TEN_QUOC_GIA", "MA_QUOC_GIA", "133");
+          nsxEl.value = String(maNuoc);
+        }
+      }
+    } catch (_) { /* nước chưa tra được */ }
+    await sleep(300);
     // Đọc ngược: ô bị HIS xóa/sửa thì điền lại một lượt lặng.
     const readback = () => values.map(([id, label, value]) => {
-      const el = findHisFieldByLabel(label) ||
-        document.getElementById(id) ||
-        document.querySelector('[name="' + id + '"]');
+      const el = findDmdcInput(id, label);
       const ok = !!el && normText(el.value) === normText(value);
       return { label, ok };
     });
-    if (readback().some((r) => !r.ok)) { fillOnce(); await sleep(350); }
+    if (readback().some((r) => !r.ok)) { fillOnce(); await sleep(300); }
     const checked = readback();
     const filled = checked.filter((r) => r.ok).length + (loaiOk ? 1 : 0);
     const missing = checked.filter((r) => !r.ok).map((r) => r.label);
     if (!loaiOk) missing.push("Tân dược/YHCT (" + loaiLabel + ")");
-    const first = findHisFieldByLabel("Tên thuốc/vật tư") ||
-      document.getElementById("tenthuoc_syt");
+    const first = document.getElementById("tenthuoc_syt") ||
+      findHisFieldByLabel("Tên thuốc/vật tư");
     if (first) first.scrollIntoView({ block: "center" });
     if (els.dmdcMessage) els.dmdcMessage.textContent =
       (filled ? "Đã điền thử " : "Điền thử LỖI: chưa điền được trường nào cho ") +
@@ -2062,23 +2308,25 @@
       let rows = [];
       try { rows = JSON.parse(text); } catch (_) { rows = []; }
       if (Array.isArray(rows)) rows.forEach((r) => keys.add(
-        dmdcExistingKey(r.MAHOATCHAT, r.SO_DANGKY, r.TENTHUOC)));
+        dmdcFullRowKey(r, lathuoc)));
     }
     return keys;
   }
   async function dmdcLookup(path, term, nameField, codeField, preferCode) {
-    const q = new URLSearchParams({ page: "1", rows: "20",
-      searchTerm: String(term || "").slice(0, 30) });
+    const q = new URLSearchParams({ url: "", sidx: "", page: "1", sord: "",
+      rows: "100", searchTerm: String(term || "").slice(0, 60) });
     const text = await dmdcFetchJson(path + "?" + q.toString());
     let data = null;
     try { data = JSON.parse(text); } catch (_) { data = null; }
     const rows = data && Array.isArray(data.rows) ? data.rows : [];
     const norm = (s) => normText(s);
     const exact = rows.filter((r) => norm(r[nameField]) === norm(term));
-    const pool = exact.length ? exact : rows;
-    if (!pool.length) throw new Error("Không tìm thấy " + term + " trong DMDC SYT");
-    const chosen = pool.find((r) => String(r[codeField]) === String(preferCode)) ||
-      pool[0];
+    if (!exact.length) {
+      throw new Error("Không tìm thấy khớp chính xác \"" + term +
+        "\" trong danh mục HIS");
+    }
+    const chosen = exact.find((r) => String(r[codeField]) === String(preferCode)) ||
+      exact[0];
     return chosen[codeField];
   }
 
@@ -2121,8 +2369,8 @@
     ];
     for (const [path, nameField, codeField] of sources) {
       for (const term of terms) {
-        const q = new URLSearchParams({ page: "1", rows: "100",
-          searchTerm: term });
+        const q = new URLSearchParams({ url: "", sidx: "", sord: "",
+          page: "1", rows: "100", searchTerm: term });
         try {
           const data = JSON.parse(await dmdcFetchJson(
             path + "?" + q.toString()));
@@ -2238,6 +2486,24 @@
           const failed = manufacturer
             ? await ensureManufacturers([manufacturer], feature) : [];
           if (failed.length) return;
+          if (feature === "dmdc") {
+            const hsxEl = document.getElementById("hsx_syt");
+            if (hsxEl && !hsxEl.value.trim() && manufacturer) {
+              try {
+                hsxEl.value = String(await dmdcLookup(
+                  "/web_his/dmdc_vattu_soyte_hangsx", manufacturer,
+                  "TEN_HANG_SX", "MA_HANG_SX", "1"));
+              } catch (_) {}
+            }
+            const nsxEl = document.getElementById("nsx_syt");
+            if (nsxEl && !nsxEl.value.trim() && row.nuocSx) {
+              try {
+                nsxEl.value = String(await dmdcLookup(
+                  "/web_his/dmdc_vattu_soyte_nuocsx", row.nuocSx,
+                  "TEN_QUOC_GIA", "MA_QUOC_GIA", "133"));
+              } catch (_) {}
+            }
+          }
           if (feature === "ngoaidm" && manufacturer) {
             // Hãng vừa thêm xong: chọn lại trong autocomplete trước
             // khi bấm Thêm thật.
@@ -2361,8 +2627,12 @@
     const counts = dmdcCounts(chosen);
     if (!skipConfirm && !window.confirm("Thêm " + chosen.length +
         " thuốc vào DMDC SYT (YHCT " + counts.yhct + ", Tân dược " +
-        counts.tanDuoc + ")? Thuốc đã có sẽ bỏ qua.")) return;
+        counts.tanDuoc + ")?")) return;
     if (!manufacturersChecked) {
+      if (els.dmdcProgress) {
+        els.dmdcProgress.textContent = "Đang kiểm tra nhà sản xuất…";
+      }
+      schedulePanelSnapshot();
       // Hãng thêm ngầm không được: dòng liên quan báo Lỗi trong tiến
       // trình/file lỗi, dòng khác vẫn chạy, ở nguyên màn DMDC SYT.
       await ensureManufacturers(chosen.map((r) => r.nhaSx), "dmdc");
@@ -2384,7 +2654,6 @@
     };
     try {
       progress(0);
-      const existing = await dmdcExistingKeys();
       const hangCache = new Map(), nuocCache = new Map();
       for (let i = 0; i < chosen.length; i++) {
         while (state.dmdcPaused && !state.dmdcStopped) await sleep(300);
@@ -2392,45 +2661,36 @@
         const r = chosen[i];
         try {
           if (!r.maThuoc || !r.tenThuoc) throw new Error("Thiếu mã/tên thuốc");
-          const key = dmdcExistingKey(r.maThuoc, r.soDangKy, r.tenThuoc);
-          if (existing.has(key)) {
-            already++; dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Đã có, bỏ qua");
-          } else {
-            if (!hangCache.has(r.nhaSx)) {
-              try {
-                hangCache.set(r.nhaSx,
-                  await dmdcLookup("/web_his/dmdc_vattu_soyte_hangsx", r.nhaSx,
-                    "TEN_HANG_SX", "MA_HANG_SX", "1"));
-              } catch (_) {
-                throw new Error("Hãng sản xuất chưa có trong danh sách: " +
-                  r.nhaSx + " — addon đã tự thử thêm mới nhưng chưa " +
-                  "tra lại được hãng này");
-              }
+          const key = dmdcFullRowKey(r);
+          if (!hangCache.has(r.nhaSx)) {
+            try {
+              hangCache.set(r.nhaSx,
+                await dmdcLookup("/web_his/dmdc_vattu_soyte_hangsx", r.nhaSx,
+                  "TEN_HANG_SX", "MA_HANG_SX", "1"));
+            } catch (_) {
+              throw new Error("Hãng sản xuất chưa có trong danh sách: " +
+                r.nhaSx + " — addon đã tự thử thêm mới nhưng chưa " +
+                "tra lại được hãng này");
             }
-            if (!nuocCache.has(r.nuocSx)) nuocCache.set(r.nuocSx,
-              await dmdcLookup("/web_his/dmdc_vattu_soyte_nuocsx", r.nuocSx,
-                "TEN_QUOC_GIA", "MA_QUOC_GIA", "133"));
-            const body = "url=" + dmdcEncodePayload(dmdcPayloadParts(r,
-              hangCache.get(r.nhaSx), nuocCache.get(r.nuocSx)));
-            await dmdcFetchJson("/web_his/themvattu_soyte", { method: "POST",
-              headers: { "Content-Type":
-                "application/x-www-form-urlencoded; charset=UTF-8" }, body });
-            const after = await dmdcExistingKeys();
-            if (!after.has(key)) {
-              throw new Error("Đã gọi thêm nhưng tải lại chưa thấy thuốc");
-            }
-            after.forEach((k) => existing.add(k));
-            ok++;
-            recordRollbackItem("dmdc", { key: "dmdc-" + key,
-              label: "[" + r.maThuoc + "] " + r.tenThuoc +
-                " · SĐK " + (r.soDangKy || "") });
-            dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Thành công (" +
-              (r.loai === "YHCT" ? "YHCT" : "Tân dược") + ")");
           }
+          if (!nuocCache.has(r.nuocSx)) nuocCache.set(r.nuocSx,
+            await dmdcLookup("/web_his/dmdc_vattu_soyte_nuocsx", r.nuocSx,
+              "TEN_QUOC_GIA", "MA_QUOC_GIA", "133"));
+          const body = dmdcPostBody(dmdcPayloadParts(r,
+            hangCache.get(r.nhaSx), nuocCache.get(r.nuocSx)));
+          await dmdcFetchJson("/web_his/themvattu_soyte", { method: "POST",
+            headers: { "Content-Type":
+              "application/x-www-form-urlencoded; charset=UTF-8" }, body });
+          ok++;
+          recordRollbackItem("dmdc", { key: "dmdc-" + key,
+            label: "[" + r.maThuoc + "] " + r.tenThuoc +
+              " · SĐK " + (r.soDangKy || "") });
+          dmdcLog("[" + r.maThuoc + "] " + r.tenThuoc + " — Thành công (" +
+            (r.loai === "YHCT" ? "YHCT" : "Tân dược") + ")");
         } catch (e) {
           failed++; state.dmdcFailed = failed;
           const reason = e && e.message ? e.message : String(e);
-          recordRunError("dmdc", { item: "Dòng " + (i + 1),
+          recordRunError("dmdc", { item: "Dòng Excel " + (r.line || (i + 2)),
             code: r.maThuoc, name: r.tenThuoc, reason,
             detail: "Số đăng ký " + (r.soDangKy || "") + " · " +
               (r.loai === "YHCT" ? "YHCT" : "Tân dược") + " · Hãng " +
@@ -2449,7 +2709,7 @@
       if (state.dmdcStopped) {
         chosen.slice(ok + already + failed).forEach((r, j) =>
           recordRunError("dmdc", {
-            item: "Dòng " + (ok + already + failed + j + 1),
+            item: "Dòng Excel " + (r.line || (ok + already + failed + j + 2)),
             code: r.maThuoc, name: r.tenThuoc,
             reason: "Chưa chạy do dừng đợt",
             detail: "Số đăng ký " + (r.soDangKy || "") }));
@@ -2756,6 +3016,12 @@
   }
   async function ngoaidmDvtt() {
     if (state.ngoaidmDvtt) return state.ngoaidmDvtt;
+    try {
+      const html = await dmdcFetchJson("/web_his/duocvattungoaidm");
+      const m = html.match(/DVTT\s*=\s*"\s*\+\s*"(\d+)"|var\s+DVTT\s*=\s*"(\d+)"/i);
+      const dv = m && (m[1] || m[2]);
+      if (dv) { state.ngoaidmDvtt = String(dv); return state.ngoaidmDvtt; }
+    } catch (_) { /* thử nguồn tiếp */ }
     for (const path of ["/web_his/ds_quyenbienlai_giaynghiom_all",
       "/web_his/danhSachThuocTuongTac"]) {
       try {
@@ -2770,10 +3036,8 @@
   async function ngoaidmAddViaApi(row) {
     const loaiLabel = String(row.loaiVatTu || "").trim() || "Thuốc Thường";
     const loaiCode = ngoaidmSelectCode("Loại vật tư", loaiLabel) ||
-      ({ "Thuốc Thường": "TH", "Thuốc gây nghiện": "TH_NGHIEN",
-        "Thuốc hướng tâm thần (Tiền chất)": "TH_HTT",
-        "Vật tư hóa chất xét nghiệm": "VT_HCXN",
-        "Y dụng cụ": "YDC" }[loaiLabel] || "");
+      (typeof NGOAIDM_LOAI_VAT_TU_CODES === "object"
+        ? NGOAIDM_LOAI_VAT_TU_CODES[loaiLabel] : "") || "";
     if (!loaiCode) throw new Error("Chưa tra được mã Loại vật tư: " + loaiLabel);
     const nhomText = await dmdcFetchJson(
       "/web_his/dsnhomvattu?MaLoaiVatTu=" + encodeURIComponent(loaiCode),
@@ -2790,7 +3054,7 @@
     if (!nhom) throw new Error("Không thấy Nhóm vật tư: " +
       (nhomLabel || "(trống)") + " thuộc Loại " + loaiLabel);
     const q = new URLSearchParams({ sidx: "", page: "1", sord: "",
-      rows: "20", searchTerm: String(row.nhaSanXuat || "").slice(0, 60) });
+      rows: "100", searchTerm: String(row.nhaSanXuat || "").slice(0, 60) });
     const hangData = JSON.parse(await dmdcFetchJson(
       "/web_his/timkiemtennhasx?" + q.toString()));
     const hangRows = hangData && Array.isArray(hangData.rows)
@@ -2800,13 +3064,30 @@
     if (!hang) throw new Error("Nhà sản xuất chưa có trong danh sách HIS: " +
       row.nhaSanXuat + " — addon đã tự thử thêm mới nhưng chưa tra lại được");
     const countryCodes = state.ngoaidmCountryCodes || {};
-    const nuocCode = countryCodes[normText(row.nuocSanXuat)] ||
-      (normText(row.nuocSanXuat) === "viet nam" ? "39" : "");
+    let nuocCode = countryCodes[normText(row.nuocSanXuat)] || "";
+    if (!nuocCode && row.nuocSanXuat) {
+      try {
+        const nq = new URLSearchParams({ sidx: "", page: "1", sord: "",
+          rows: "100", searchTerm: String(row.nuocSanXuat).slice(0, 60) });
+        const nuocData = JSON.parse(await dmdcFetchJson(
+          "/web_his/timkiemtennuocsx?" + nq.toString()));
+        const nuocRows = nuocData && Array.isArray(nuocData.rows)
+          ? nuocData.rows : [];
+        const nuocHit = nuocRows.find((r) =>
+          normText(r.TENNUOCSX) === normText(row.nuocSanXuat));
+        if (nuocHit && nuocHit.MANUOCSX !== undefined && nuocHit.MANUOCSX !== null) {
+          nuocCode = String(nuocHit.MANUOCSX);
+          countryCodes[normText(row.nuocSanXuat)] = nuocCode;
+        }
+      } catch (_) { /* thử fallback bên dưới */ }
+    }
+    if (!nuocCode && normText(row.nuocSanXuat) === "viet nam") nuocCode = "39";
     if (!nuocCode) throw new Error("Chưa tra được mã Nước sản xuất: " +
-      row.nuocSanXuat + " — bấm tên dòng điền thử trên form để kiểm tra, hoặc bổ sung HAR autocomplete nước");
+      row.nuocSanXuat + " trong /web_his/timkiemtennuocsx");
     const laLabel = String(row.laThuoc || "").trim() || "Thuốc tân dược";
     const laCode = ngoaidmSelectCode("Là thuốc", laLabel) ||
-      ({ "Thuốc tân dược": "1", "Vật tư y tế": "3" }[laLabel] || "");
+      (typeof NGOAIDM_LA_THUOC_CODES === "object"
+        ? NGOAIDM_LA_THUOC_CODES[laLabel] : "") || "";
     if (!laCode) throw new Error("Chưa tra được mã Là thuốc: " + laLabel);
     const payload = ngoaidmAddPayload(row, { nhom: nhom.MANHOMVATTU,
       dvtt: await ngoaidmDvtt(), nhaSx: hang.MANHASX, nuocSx: nuocCode,
@@ -2879,9 +3160,6 @@
                 "kiểm tra lại trên HIS trước khi chạy lại dòng này");
             }
             existing.add(key);
-            // Kiểm chứng danh sách tải lại (API chỉ trả 50 dòng đầu
-            // nên không thấy trong danh sách vẫn tính theo API trả 0).
-            try { await ngoaidmExistingKeys(); } catch (_) {}
             ok++;
             recordRollbackItem("ngoaidm", { key: "ngoaidm-" + key,
               label: "Dòng " + r.line + " " + r.tenVatTu +
@@ -2959,6 +3237,388 @@
     updateYearEndRunButtons();
     renderChrome();
   }
+
+  // ---------- Tham số đơn vị: Thêm / Sửa hàng loạt & Rollback ----------
+  const paramFmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+  async function paramAuditFetch(url) {
+    const logged = await auditFetch("params",
+      "API GET " + String(url || "").split("?")[0],
+      url, { credentials: "include" });
+    return {
+      ok: logged.response.ok,
+      status: logged.response.status,
+      text: async () => logged.text,
+    };
+  }
+  function paramAllUnits() {
+    const stat = typeof YEAR_END_UNITS !== "undefined" &&
+      Array.isArray(YEAR_END_UNITS) ? YEAR_END_UNITS : [];
+    return mergeLiveAndStaticUnits(state.paramUnits, stat,
+      { excludeProvincial: false });
+  }
+  function paramLog(line) {
+    if (!els.paramLog) return;
+    const div = document.createElement("div");
+    div.textContent = line;
+    els.paramLog.appendChild(div);
+    els.paramLog.scrollTop = els.paramLog.scrollHeight;
+  }
+  function renderParamActionState() {
+    const hasSel = state.paramSelected.size > 0;
+    const hasCode = !!(els.paramCode && els.paramCode.value.trim());
+    if (els.paramStart) {
+      els.paramStart.disabled = !hasSel || !hasCode || state.paramRunning;
+    }
+    if (els.paramRollback) {
+      els.paramRollback.disabled = !hasSel || !hasCode || state.paramRunning;
+    }
+    if (els.paramPause) {
+      els.paramPause.hidden = !state.paramRunning;
+      const sp = els.paramPause.querySelector("span");
+      if (sp) sp.textContent = state.paramPaused ? "Tiếp tục" : "Tạm dừng";
+    }
+    if (els.paramStop) {
+      els.paramStop.hidden = false;
+      els.paramStop.disabled = !state.paramRunning;
+    }
+    renderChrome();
+  }
+  function renderParamLastLog() {
+    if (!els.paramLastList) return;
+    const codeFilter = els.paramCode ? els.paramCode.value.trim() : "";
+    const byUnit = paramLastChangesByUnit(
+      state.auditTasks, state.paramImportedHistory, "");
+    const list = Object.values(byUnit).sort((a, b) =>
+      String(b.at || "").localeCompare(String(a.at || "")));
+    if (els.paramLastTitle) {
+      els.paramLastTitle.textContent = "Lần sửa gần nhất theo đơn vị (" +
+        paramFmt(list.length) + " đơn vị)";
+    }
+    els.paramLastList.innerHTML = list.length
+      ? list.map((rec) => {
+          const highlight = codeFilter && rec.maThamSo === codeFilter
+            ? ' style="color:var(--accent)"' : "";
+          const unitLabel = rec.dvtt + (rec.tenDonVi ? " — " + rec.tenDonVi : "");
+          return '<div class="ttt-param-last-row">' +
+            "<strong" + highlight + ">" + esc(unitLabel) + "</strong><br>" +
+            esc(formatParamLastChange(rec)) + "</div>";
+        }).join("")
+      : '<div class="ttt-empty">Chưa có lịch sử sửa/thêm tham số nào.</div>';
+  }
+  function renderParamUnits() {
+    if (!els.paramUnits) return;
+    const query = els.paramSearch ? els.paramSearch.value : "";
+    const codeFilter = els.paramCode ? els.paramCode.value.trim() : "";
+    const all = paramAllUnits();
+    state.paramFiltered = filterYearEndUnits(all, query, 0);
+    const byUnitCode = codeFilter
+      ? paramLastChangesByUnit(state.auditTasks, state.paramImportedHistory, codeFilter)
+      : {};
+    const byUnitAny = paramLastChangesByUnit(
+      state.auditTasks, state.paramImportedHistory, "");
+    const checkState = yearEndCheckAllState(
+      state.paramSelected, state.paramFiltered);
+    if (els.paramCheckAll) {
+      els.paramCheckAll.checked = checkState.checked;
+      els.paramCheckAll.indeterminate = checkState.indeterminate;
+      els.paramCheckAll.disabled = !state.paramFiltered.length || state.paramRunning;
+    }
+    if (els.paramSelectedInfo) {
+      els.paramSelectedInfo.textContent = "Đã chọn " +
+        paramFmt(state.paramSelected.size) + "/" + paramFmt(all.length) +
+        (query.trim() ? " (đang hiện " + paramFmt(state.paramFiltered.length) + ")" : "");
+    }
+    els.paramUnits.innerHTML = state.paramFiltered.length
+      ? state.paramFiltered.map((u) => {
+          const checked = state.paramSelected.has(u.ma) ? " checked" : "";
+          const dis = state.paramRunning ? " disabled" : "";
+          const last = byUnitCode[u.ma] || byUnitAny[u.ma] || null;
+          const lastHtml = last
+            ? '<span class="ttt-param-unit-last">' +
+                esc(formatParamLastChange(last)) + "</span>"
+            : "";
+          return '<label class="ttt-yearend-unit ttt-param-unit">' +
+            '<input type="checkbox" data-param-unit="' + esc(u.ma) + '"' +
+            checked + dis + ">" +
+            '<span class="ttt-param-unit-body">' +
+              '<span class="ttt-param-unit-head">' +
+                '<span class="ttt-yearend-code">' + esc(u.ma) + "</span>" +
+                '<span class="ttt-yearend-name">' + esc(u.ten) + "</span>" +
+              "</span>" + lastHtml +
+            "</span></label>";
+        }).join("")
+      : '<div class="ttt-empty">Không có đơn vị khớp từ khóa.</div>';
+    renderParamLastLog();
+    renderParamActionState();
+    schedulePanelSnapshot();
+  }
+  async function loadParamUnitsList() {
+    if (state.paramUnitsLoading) return;
+    state.paramUnitsLoading = true;
+    if (els.paramMessage) {
+      els.paramMessage.textContent = "Đang tải danh sách đơn vị từ HIS…";
+    }
+    try {
+      const units = await loadParamUnits(paramAuditFetch, window.location.origin);
+      if (units.length) {
+        state.paramUnits = units;
+        state.paramUnitsLoaded = true;
+        if (els.paramMessage) {
+          els.paramMessage.textContent = "Đã tải " + paramFmt(units.length) +
+            " đơn vị từ Thiết lập đơn vị.";
+        }
+      } else if (els.paramMessage) {
+        els.paramMessage.textContent = "Dùng danh sách mặc định (" +
+          paramFmt(yearEndUnits().length) + " đơn vị).";
+      }
+    } catch (e) {
+      if (els.paramMessage) {
+        els.paramMessage.textContent = "Không tải được Thiết lập đơn vị (" +
+          (e && e.message ? e.message : String(e)) +
+          "), dùng danh sách dự phòng (" + paramFmt(yearEndUnits().length) + " đơn vị).";
+      }
+    } finally {
+      state.paramUnitsLoading = false;
+      renderParamUnits();
+      renderYearEndUnits();
+      renderStaffUnitSelect();
+    }
+  }
+  // Gom lịch sử oldValue gần nhất cho 1 Mã tham số từ chrome.storage.local
+  // (state.auditTasks) + file backup đã import (nếu có).
+  function paramHistoryMapForCode(maThamSo) {
+    const code = String(maThamSo || "").trim();
+    const map = {};
+    for (const task of state.auditTasks || []) {
+      if (!task || task.feature !== "params") continue;
+      for (const item of task.rollbackItems || []) {
+        const d = item && item.data;
+        if (!d || String(d.maThamSo || "").trim() !== code) continue;
+        if (item.rolledBack) continue;
+        map[String(d.dvtt || "").trim()] = d;
+      }
+    }
+    const imported = state.paramImportedHistory[code] || {};
+    Object.keys(imported).forEach((dvtt) => {
+      if (!map[dvtt]) map[dvtt] = imported[dvtt];
+    });
+    return map;
+  }
+  async function runParamUpsertAction() {
+    if (state.paramRunning) return;
+    const units = selectedYearEndUnits(paramAllUnits(), state.paramSelected);
+    const maThamSo = els.paramCode ? els.paramCode.value.trim() : "";
+    const tenThamSo = els.paramName ? els.paramName.value.trim() : "";
+    const giaTri = els.paramValue ? els.paramValue.value.trim() : "";
+    const check = validateParamInput({ maThamSo, tenThamSo, giaTri });
+    if (!check.ok) {
+      if (els.paramMessage) els.paramMessage.textContent = check.errors.join(" ");
+      return;
+    }
+    if (!units.length) {
+      if (els.paramMessage) els.paramMessage.textContent = "Chưa chọn đơn vị nào.";
+      return;
+    }
+    const confirmMsg = "Thêm / Sửa tham số " + maThamSo +
+      (tenThamSo ? " (" + tenThamSo + ")" : "") +
+      " = \"" + giaTri + "\" cho " + units.length + " đơn vị?\n" +
+      "- Đơn vị đã có mã " + maThamSo + " → Sửa (lưu giá trị cũ để Rollback).\n" +
+      "- Đơn vị chưa có → Thêm mới (Rollback sẽ đặt về 0).";
+    if (!window.confirm(confirmMsg)) return;
+    await loadAuditLog();
+    state.paramRunning = true; state.paramPaused = false;
+    state.paramStopped = false; state.paramFailed = 0;
+    startRun("params", units.length);
+    if (els.paramLog) els.paramLog.innerHTML = "";
+    renderParamUnits();
+    let res = null;
+    try {
+      res = await runParamBulk({
+        fetchFn: paramAuditFetch,
+        origin: window.location.origin,
+        units, maThamSo, tenThamSo, giaTri,
+        isPaused: () => state.paramPaused,
+        isStopped: () => state.paramStopped,
+        log: (line) => paramLog(line),
+        onRollbackItem: (item) => recordRollbackItem("params", item),
+        onProgress: (c) => {
+          updateRun("params", {
+            success: (c.created || 0) + (c.updated || 0),
+            already: c.already || 0,
+            failed: c.failed || 0,
+            current: c.current ? (c.current.ma + " — " + c.current.ten) : "",
+          });
+          const txt = (state.paramPaused ? "Tạm dừng — " : "") +
+            "Đang chạy " + (c.processed || 0) + "/" + c.total +
+            " — Thêm mới " + (c.created || 0) + ", Sửa " + (c.updated || 0) +
+            ", Đã đúng " + (c.already || 0) + ", Lỗi " + (c.failed || 0);
+          if (els.paramProgress) els.paramProgress.textContent = txt;
+          state.paramTaskText = txt;
+          renderChrome();
+        },
+      });
+      state.paramFailed = res.failed || 0;
+      (res.results || []).forEach((r, idx) => {
+        if (r && r.status === "error") {
+          recordRunError("params", {
+            item: "Đơn vị #" + (idx + 1),
+            code: r.dvtt || "", name: r.tenDonVi || "",
+            reason: r.reason || "Không rõ lý do",
+            detail: "Mã tham số " + maThamSo,
+          });
+        }
+      });
+      const doneText = "Xong " + res.processed + "/" + res.total +
+        " — Thêm mới " + res.created + ", Sửa " + res.updated +
+        ", Đã đúng " + res.already + ", Lỗi " + res.failed + ".";
+      if (els.paramProgress) els.paramProgress.textContent = doneText;
+      if (els.paramMessage) els.paramMessage.textContent = doneText +
+        " Dữ liệu Rollback đã lưu bền (tắt/bật lại addon không mất).";
+      state.paramTaskText = doneText;
+      pushTaskHistory("Tham số " + maThamSo + ": " + doneText);
+    } catch (e) {
+      const reason = e && e.message ? e.message : String(e);
+      if (els.paramMessage) els.paramMessage.textContent = "Lỗi: " + reason;
+      paramLog("Lỗi: " + reason);
+    } finally {
+      finishRun("params", {
+        success: res ? res.success : 0,
+        already: res ? res.already : 0,
+        failed: res ? res.failed : state.paramFailed,
+        stopped: state.paramStopped,
+        current: "",
+      });
+      saveAuditLogNow();
+      state.paramRunning = false;
+      renderParamUnits();
+    }
+  }
+  async function runParamRollbackAction() {
+    if (state.paramRunning) return;
+    await loadAuditLog();
+    const units = selectedYearEndUnits(paramAllUnits(), state.paramSelected);
+    const maThamSo = els.paramCode ? els.paramCode.value.trim() : "";
+    if (!maThamSo) {
+      if (els.paramMessage) {
+        els.paramMessage.textContent = "Nhập Mã tham số cần Rollback.";
+      }
+      return;
+    }
+    if (!units.length) {
+      if (els.paramMessage) {
+        els.paramMessage.textContent = "Chưa chọn đơn vị nào để Rollback.";
+      }
+      return;
+    }
+    const historyByUnit = paramHistoryMapForCode(maThamSo);
+    let restoreCount = 0, zeroCount = 0;
+    for (const u of units) {
+      const h = historyByUnit[u.ma];
+      if (h && h.action === "updated" && h.oldValue !== null && h.oldValue !== undefined) {
+        restoreCount++;
+      } else zeroCount++;
+    }
+    if (!window.confirm("Rollback tham số " + maThamSo + " cho " +
+        units.length + " đơn vị?\n" +
+        "- " + restoreCount + " đơn vị có giá trị cũ → khôi phục về giá trị cũ.\n" +
+        "- " + zeroCount + " đơn vị mới thêm / không có giá trị cũ → đặt về 0 để tắt.")) {
+      return;
+    }
+    state.paramRunning = true; state.paramPaused = false;
+    state.paramStopped = false; state.paramFailed = 0;
+    startAuditTask("rollback",
+      "Rollback tham số " + maThamSo, units.length + " đơn vị");
+    if (els.paramLog) els.paramLog.innerHTML = "";
+    renderParamUnits();
+    let res = null;
+    try {
+      res = await runParamRollbackBulk({
+        fetchFn: paramAuditFetch,
+        origin: window.location.origin,
+        units, maThamSo, historyByUnit, force: true,
+        isPaused: () => state.paramPaused,
+        isStopped: () => state.paramStopped,
+        log: (line) => paramLog(line),
+        onProgress: (c) => {
+          const txt = (state.paramPaused ? "Tạm dừng — " : "") +
+            "Đang Rollback " + (c.processed || 0) + "/" + c.total +
+            " — Về giá trị cũ " + (c.restored || 0) + ", Về 0 " +
+            (c.zeroed || 0) + ", Lỗi " + (c.failed || 0);
+          if (els.paramProgress) els.paramProgress.textContent = txt;
+          state.paramTaskText = txt;
+          renderChrome();
+        },
+      });
+      const doneMap = new Map((res.results || [])
+        .filter((r) => r.status === "done" || r.status === "already")
+        .map((r) => [String(r.dvtt), r.to !== undefined ? r.to : r.targetValue]));
+      const rbNow = new Date().toISOString();
+      for (const task of state.auditTasks || []) {
+        if (!task || task.feature !== "params") continue;
+        for (const item of task.rollbackItems || []) {
+          const d = item && item.data;
+          if (d && String(d.maThamSo) === maThamSo && doneMap.has(String(d.dvtt))) {
+            item.rolledBack = true;
+            item.rolledBackAt = rbNow;
+            item.rolledBackTo = doneMap.get(String(d.dvtt));
+          }
+        }
+      }
+      const doneText = "Rollback xong " + res.processed + "/" + res.total +
+        " — Về giá trị cũ " + res.restored + ", Về 0 " + res.zeroed +
+        ", Đã đúng " + res.already + ", Chưa có " + res.missing +
+        ", Lỗi " + res.failed + ".";
+      if (els.paramProgress) els.paramProgress.textContent = doneText;
+      if (els.paramMessage) els.paramMessage.textContent = doneText;
+      state.paramTaskText = doneText;
+      pushTaskHistory("Rollback tham số " + maThamSo + ": " + doneText);
+      finishAuditTask("rollback", res.failed ? "error" : "done", doneText);
+    } catch (e) {
+      const reason = e && e.message ? e.message : String(e);
+      if (els.paramMessage) els.paramMessage.textContent = "Rollback lỗi: " + reason;
+      paramLog("Rollback lỗi: " + reason);
+      finishAuditTask("rollback", "error", reason);
+    } finally {
+      saveAuditLogNow();
+      state.paramRunning = false;
+      renderParamUnits();
+    }
+  }
+  function exportParamBackup() {
+    const maThamSo = els.paramCode ? els.paramCode.value.trim() : "";
+    const items = [];
+    for (const task of state.auditTasks || []) {
+      if (!task || task.feature !== "params") continue;
+      for (const item of task.rollbackItems || []) {
+        const d = item && item.data;
+        if (!d) continue;
+        if (maThamSo && String(d.maThamSo) !== maThamSo) continue;
+        items.push(d);
+      }
+    }
+    if (!items.length) {
+      if (els.paramMessage) {
+        els.paramMessage.textContent = "Chưa có lịch sử tham số nào để xuất backup.";
+      }
+      return;
+    }
+    const text = JSON.stringify({
+      version: "0.79", exportedAt: new Date().toISOString(), items,
+    }, null, 2);
+    const filename = "His-L3-backup-thamso-" + (maThamSo || "all") + ".json";
+    try {
+      chrome.runtime.sendMessage({ type: DOWNLOAD_TYPE, filename, text });
+    } catch (_) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+      a.download = filename; a.click();
+    }
+    if (els.paramMessage) {
+      els.paramMessage.textContent = "Đã xuất backup " + items.length +
+        " bản ghi (" + filename + ").";
+    }
+  }
+
   function renderYearEndSummary(result) {
     if (!els.yearEndSummary) return;
     if (!result) { els.yearEndSummary.hidden = true; return; }
@@ -2985,9 +3645,11 @@
       ? HIS_L3_LOGO_DATA_URI : "";
     const isStaff = pageKind === "staff";
     const isYearEnd = pageKind === "yearend";
+    const isParams = pageKind === "params";
+    const isNotice = pageKind === "notice";
     const isDrug = pageKind === "catalog" || pageKind === "interaction" || pageKind === "dmdc" || pageKind === "ngoaidm";
     state.activeModule = isStaff ? "staff" : isYearEnd ? "yearend"
-      : isDrug ? "drug" : "staff";
+      : isParams ? "params" : isNotice ? "notice" : isDrug ? "drug" : "staff";
     const staffModuleBtn = isStaff
       ? '<button type="button" class="ttt-module-btn" id="ttt-module-staff" aria-current="page">' + ICONS.key + '<span class="ttt-module-label">Reset mật khẩu hàng loạt</span> <span class="ttt-active-badge">Đang dùng</span></button>'
       : '<button type="button" class="ttt-module-btn" id="ttt-module-staff-open">' + ICONS.key + '<span class="ttt-module-label">Reset mật khẩu hàng loạt</span> <span class="ttt-soon-badge">Mở DM Nhân viên</span></button>';
@@ -2999,6 +3661,16 @@
       '<section id="ttt-staff-section" aria-label="Nhân viên — Reset mật khẩu hàng loạt"' + (state.activeModule === "staff" ? "" : " hidden") + ">" +
         '<div class="ttt-function-row">' + staffModuleBtn +
           '<button type="button" class="ttt-module-reload-btn" id="ttt-staff-load" title="Tải lại danh sách nhân viên" aria-label="Tải lại danh sách nhân viên">' + ICONS.refresh + "</button></div>" +
+        '<div class="ttt-staff-unit-row">' +
+          '<select id="ttt-staff-unit-select" aria-label="Chọn đơn vị để chuyển nhanh">' +
+            '<option value="">-- Đang ở đơn vị hiện tại --</option>' +
+          "</select>" +
+          '<button type="button" class="ttt-ghost-btn ttt-staff-switch-btn" id="ttt-staff-switch-unit" disabled>Chuyển đơn vị</button>' +
+        "</div>" +
+        '<div class="ttt-staff-pw-row">' +
+          '<input type="text" id="ttt-staff-custom-pw" value="Vnpt@' + new Date().getFullYear() + '" placeholder="Mật khẩu mới (để trống = mặc định HIS)" aria-label="Mật khẩu mới tùy chỉnh" autocomplete="new-password">' +
+          '<button type="button" class="ttt-ghost-btn ttt-staff-pw-toggle" id="ttt-staff-pw-toggle" title="Hiện/ẩn mật khẩu">Ẩn</button>' +
+        "</div>" +
         '<div class="ttt-message" id="ttt-staff-message" role="status" aria-live="polite">Đang tự tải danh sách nhân viên…</div>' +
         '<div id="ttt-staff-result" hidden>' +
           '<div class="ttt-summary ttt-stat-row" id="ttt-staff-summary"></div>' +
@@ -3037,7 +3709,7 @@
       : '<button type="button" class="ttt-module-btn" id="ttt-module-yearend-open">' + ICONS.book + '<span class="ttt-module-label">Tạo quyển số giấy nghỉ ốm</span> <span class="ttt-soon-badge">Mở quyển lai giấy nghỉ ốm</span></button>';
     const yearEndYearNow = new Date().getFullYear();
     const yearEndSection =
-      '<section id="ttt-yearend-section" aria-label="Cuối năm — Tạo quyển số giấy nghỉ ốm hàng loạt"' + (state.activeModule === "yearend" ? "" : " hidden") + ">" +
+      '<section id="ttt-yearend-section" aria-label="Thêm GCS-GCT-GNO — Tạo quyển số hàng loạt"' + (state.activeModule === "yearend" ? "" : " hidden") + ">" +
         '<div class="ttt-function-row">' + yearEndModuleBtn +
           '<button type="button" class="ttt-module-reload-btn" id="ttt-yearend-load" title="Đọc lại đơn vị gốc" aria-label="Đọc lại đơn vị gốc">' + ICONS.refresh + "</button></div>" +
         '<ol class="ttt-stepper" id="ttt-yearend-stepper" aria-label="Các bước tạo quyển">' +
@@ -3047,6 +3719,11 @@
         "</ol>" +
         '<div class="ttt-message" id="ttt-yearend-message" role="status" aria-live="polite">Đang tự tải danh sách quyển của đơn vị gốc…</div>' +
         '<div id="ttt-yearend-step-1">' +
+          '<div class="ttt-ye-types" role="group" aria-label="Chọn loại quyển cần thêm">' +
+            '<label class="ttt-ye-type-chip"><input type="checkbox" id="ttt-ye-type-gno" checked> <span>GNO (Nghỉ ốm)</span></label>' +
+            '<label class="ttt-ye-type-chip"><input type="checkbox" id="ttt-ye-type-gcs"> <span>GCS (Chứng sinh)</span></label>' +
+            '<label class="ttt-ye-type-chip"><input type="checkbox" id="ttt-ye-type-gct"> <span>GCT (Báo tử)</span></label>' +
+          "</div>" +
           '<div class="ttt-yearend-form">' +
             '<label class="ttt-yearend-field">Năm đích (*)' +
               '<input type="number" id="ttt-yearend-year" min="2000" max="2100" step="1" value="' + yearEndYearNow + '" aria-label="Năm đích tạo quyển"></label>' +
@@ -3055,6 +3732,24 @@
               '<option value="5">5 chữ số (1–99999)</option>' +
               '<option value="6" selected>6 chữ số (1–999999)</option>' +
               '</select></label>' +
+          "</div>" +
+          '<div class="ttt-ye-extra-box" id="ttt-ye-gcs-box" hidden>' +
+            '<div class="ttt-ye-extra-title">Cấu hình quyển Giấy chứng sinh (7 chữ số)</div>' +
+            '<div class="ttt-yearend-form">' +
+              '<label class="ttt-yearend-field">Tên quyển GCS' +
+                '<input type="text" id="ttt-ye-gcs-name" value="GiayChungSinh{nam}" placeholder="VD: GiayChungSinh{nam}"></label>' +
+              '<label class="ttt-yearend-field">Từ số — Đến số' +
+                '<div class="ttt-ye-range"><input type="text" id="ttt-ye-gcs-start" value="0000001" maxlength="7" aria-label="Số bắt đầu GCS"><span>–</span><input type="text" id="ttt-ye-gcs-end" value="0099999" maxlength="7" aria-label="Số kết thúc GCS"></div></label>' +
+            "</div>" +
+          "</div>" +
+          '<div class="ttt-ye-extra-box" id="ttt-ye-gct-box" hidden>' +
+            '<div class="ttt-ye-extra-title">Cấu hình quyển Giấy báo tử / chứng tử</div>' +
+            '<div class="ttt-yearend-form">' +
+              '<label class="ttt-yearend-field">Tên quyển GCT' +
+                '<input type="text" id="ttt-ye-gct-name" value="BaoTu{nam}" placeholder="VD: BaoTu{nam}"></label>' +
+              '<label class="ttt-yearend-field">Từ số — Đến số' +
+                '<div class="ttt-ye-range"><input type="text" id="ttt-ye-gct-start" value="0000001" maxlength="7" aria-label="Số bắt đầu GCT"><span>–</span><input type="text" id="ttt-ye-gct-end" value="0099999" maxlength="7" aria-label="Số kết thúc GCT"></div></label>' +
+            "</div>" +
           "</div>" +
           '<div class="ttt-bulk-preview" id="ttt-yearend-auto"></div>' +
           '<div class="ttt-tools">' +
@@ -3078,6 +3773,7 @@
           '<div class="ttt-bulk-preview" id="ttt-yearend-preview"></div>' +
         "</div>" +
         '<div id="ttt-yearend-step-3" hidden>' +
+          '<div class="ttt-pbar" data-pbar="yearend" hidden><div class="ttt-pbar-fill"></div></div>' +
           '<div class="ttt-progress-line" id="ttt-yearend-progress" role="status" aria-live="polite"></div>' +
           '<div class="ttt-yearend-summary" id="ttt-yearend-summary" hidden></div>' +
           exportErrorsBtn("yearend") +
@@ -3098,6 +3794,7 @@
         '<div class="ttt-select-bar"><label class="ttt-check-all"><input type="checkbox" id="ttt-dmdc-check-all" aria-label="Check all thuốc DMDC SYT"> Check all</label>' +
         '<span id="ttt-dmdc-selected-info"></span></div>' +
         '<div class="ttt-dmdc-list" id="ttt-dmdc-list" role="list" aria-label="Danh sách thuốc import"></div>' +
+        '<div class="ttt-pbar" data-pbar="dmdc" hidden><div class="ttt-pbar-fill"></div></div>' +
         '<div class="ttt-progress-line" id="ttt-dmdc-progress" role="status" aria-live="polite"></div>' +
         exportErrorsBtn("dmdc") +
       "</div>";
@@ -3116,6 +3813,7 @@
         '<div class="ttt-select-bar"><label class="ttt-check-all"><input type="checkbox" id="ttt-ngoaidm-check-all" aria-label="Check all dược vật tư ngoài DM BHYT"> Check all</label>' +
         '<span id="ttt-ngoaidm-selected-info"></span></div>' +
         '<div class="ttt-dmdc-list" id="ttt-ngoaidm-list" role="list" aria-label="Danh sách dược vật tư import"></div>' +
+        '<div class="ttt-pbar" data-pbar="ngoaidm" hidden><div class="ttt-pbar-fill"></div></div>' +
         '<div class="ttt-progress-line" id="ttt-ngoaidm-progress" role="status" aria-live="polite"></div>' +
         exportErrorsBtn("ngoaidm") +
       "</div>";
@@ -3145,6 +3843,111 @@
         "</div></div>" +
       "</section>";
 
+    const paramsSection =
+      '<section id="ttt-params-section" aria-label="Tham số — Thêm / Sửa tham số đơn vị"' + (state.activeModule === "params" ? "" : " hidden") + ">" +
+        '<div class="ttt-function-row">' +
+          '<button type="button" class="ttt-module-btn" aria-current="page">' + ICONS.sliders + '<span class="ttt-module-label">Thêm / Sửa tham số</span></button>' +
+          '<button type="button" class="ttt-module-reload-btn" id="ttt-param-reload-units" title="Tải lại danh sách đơn vị từ Thiết lập đơn vị" aria-label="Tải lại danh sách đơn vị">' + ICONS.refresh + "</button>" +
+        "</div>" +
+        '<div class="ttt-card-body">' +
+          '<div class="ttt-staff-msg" id="ttt-param-message" role="status" aria-live="polite">Chọn đơn vị, nhập Mã tham số / Tên tham số / Giá trị rồi bấm Thêm / Sửa hoặc Rollback.</div>' +
+          '<div class="ttt-param-form">' +
+            '<label class="ttt-param-field"><span>Mã tham số *</span>' +
+              '<input type="text" id="ttt-param-code" placeholder="VD: 86237" autocomplete="off"></label>' +
+            '<label class="ttt-param-field"><span>Giá trị (hỗ trợ {ma})</span>' +
+              '<input type="text" id="ttt-param-value" placeholder="VD: 1 hoặc {ma}27" autocomplete="off"></label>' +
+            '<label class="ttt-param-field ttt-param-field-full"><span>Tên tham số (khi thêm mới)</span>' +
+              '<input type="text" id="ttt-param-name" placeholder="Tên tham số đơn vị" autocomplete="off"></label>' +
+          "</div>" +
+          '<div class="ttt-param-toolbar">' +
+            '<span class="ttt-dropdown-wrap ttt-search-wrap">' +
+              '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + "</span>" +
+              '<input type="search" id="ttt-param-search" placeholder="Tìm mã hoặc tên đơn vị" aria-label="Tìm đơn vị" autocomplete="off">' +
+            "</span>" +
+            '<label class="ttt-param-check-all"><input type="checkbox" id="ttt-param-check-all"> <span>Check all</span></label>' +
+          "</div>" +
+          '<div class="ttt-selected-info" id="ttt-param-selected-info"></div>' +
+          '<div class="ttt-yearend-units" id="ttt-param-units" role="group" aria-label="Danh sách đơn vị"></div>' +
+          '<div class="ttt-param-tools">' +
+            '<button type="button" class="ttt-ghost-btn" id="ttt-param-export-backup" title="Xuất file backup JSON để Rollback trên máy khác">' + ICONS.download + '<span>Backup Rollback</span></button>' +
+            '<label class="ttt-ghost-btn ttt-param-file-btn" for="ttt-param-import-backup" title="Nạp lại file backup JSON đã xuất"><span>Nạp Backup</span></label><input type="file" id="ttt-param-import-backup" accept=".json" hidden>' +
+          "</div>" +
+          '<div class="ttt-param-last-box" id="ttt-param-last-box">' +
+            '<div class="ttt-param-last-title" id="ttt-param-last-title">Lần sửa gần nhất theo đơn vị</div>' +
+            '<div class="ttt-param-last-list" id="ttt-param-last-list" aria-label="Lần sửa gần nhất theo đơn vị"></div>' +
+          "</div>" +
+          '<div class="ttt-pbar" data-pbar="params" hidden><div class="ttt-pbar-fill"></div></div>' +
+          '<div class="ttt-progress" id="ttt-param-progress" role="status" aria-live="polite"></div>' +
+          exportErrorsBtn("params") +
+          '<div class="ttt-bulk-log" id="ttt-param-log" role="log" aria-label="Nhật ký tham số"></div>' +
+        "</div>" +
+      "</section>";
+
+    const patientSearchSection =
+      '<section id="ttt-patient-section" aria-label="Tra cứu BN đang khám liên đơn vị"' + (state.activeModule === "patientSearch" ? "" : " hidden") + ">" +
+        '<div class="ttt-function-row">' +
+          '<button type="button" class="ttt-module-btn" aria-current="page">' + ICONS.search + '<span class="ttt-module-label">Tra cứu BN liên đơn vị</span></button>' +
+        "</div>" +
+        '<div class="ttt-ps-box">' +
+          '<div class="ttt-ps-input-row">' +
+            '<span class="ttt-dropdown-wrap ttt-search-wrap">' +
+              '<span class="ttt-search-icon" aria-hidden="true">' + ICONS.search + "</span>" +
+              '<input type="search" id="ttt-ps-query" placeholder="Nhập Tên, CCCD (12 số) hoặc BHYT (15/17 ký tự)" aria-label="Nhập Họ tên, Số CCCD hoặc Mã thẻ BHYT" autocomplete="off">' +
+            "</span>" +
+            '<button type="button" class="ttt-primary-btn ttt-ps-go-btn" id="ttt-ps-go">Tìm</button>' +
+          "</div>" +
+          '<div class="ttt-ps-detected" id="ttt-ps-detected">Tự nhận diện: Họ tên · CCCD (12 số) · BHYT (15/17 ký tự)</div>' +
+          '<div class="ttt-ps-opts">' +
+            '<label class="ttt-ps-days-wrap"><span>Trong:</span>' +
+              '<select id="ttt-ps-days" aria-label="Khoảng ngày tiếp nhận">' +
+                '<option value="0">Hôm nay</option>' +
+                '<option value="3">3 ngày</option>' +
+                '<option value="7" selected>7 ngày</option>' +
+                '<option value="30">30 ngày</option>' +
+                '<option value="90">90 ngày</option>' +
+              "</select></label>" +
+            '<label class="ttt-ps-other-wrap"><input type="checkbox" id="ttt-ps-active-only"> <span>Chỉ đang khám/nhập viện</span></label>' +
+            '<label class="ttt-ps-other-wrap"><input type="checkbox" id="ttt-ps-other-only"> <span>Chỉ đơn vị khác</span></label>' +
+          "</div>" +
+        "</div>" +
+        '<div class="ttt-message" id="ttt-ps-message" role="status" aria-live="polite">Tìm tất cả Ngoại trú, BA Ngoại trú (BANT) và Nội trú trên toàn hệ thống (không đổi đơn vị đang mở).</div>' +
+        '<div class="ttt-pbar" data-pbar="patientSearch" hidden><div class="ttt-pbar-fill"></div></div>' +
+        '<div class="ttt-progress-line" id="ttt-ps-progress" role="status" aria-live="polite"></div>' +
+        '<div class="ttt-ps-results" id="ttt-ps-results" role="list" aria-label="Kết quả tìm kiếm bệnh nhân"></div>' +
+      "</section>";
+
+    const noticeTodayIso = typeof ntFormatIso === "function" ? ntFormatIso(new Date()) : "";
+    const noticeEndDate = new Date();
+    noticeEndDate.setDate(noticeEndDate.getDate() + 30);
+    const noticeEndIso = typeof ntFormatIso === "function" ? ntFormatIso(noticeEndDate) : "";
+    const defaultNoticeUnit = typeof NOTICE_DEFAULT_UNIT === "string"
+      ? NOTICE_DEFAULT_UNIT : "";
+    const noticeSection =
+      '<section id="ttt-notice-section" aria-label="Thông báo toàn tỉnh (118 đơn vị)"' + (state.activeModule === "notice" ? "" : " hidden") + ">" +
+        '<div class="ttt-function-row">' +
+          '<button type="button" class="ttt-module-btn" aria-current="page">' + ICONS.bell + '<span class="ttt-module-label">Thông báo toàn tỉnh (118 ĐV)</span></button>' +
+          '<button type="button" class="ttt-module-reload-btn" id="ttt-notice-scan" title="Quét lại thông báo đang hiệu lực trên 118 đơn vị" aria-label="Quét lại thông báo">' + ICONS.refresh + "</button>" +
+        "</div>" +
+        '<div class="ttt-ps-box">' +
+          '<label class="ttt-notice-field"><span>Nội dung thông báo mới (*)</span>' +
+            '<textarea id="ttt-notice-content" rows="3" placeholder="Nhập nội dung thông báo chạy toàn tỉnh…"></textarea></label>' +
+          '<div class="ttt-notice-grid">' +
+            '<label class="ttt-notice-field"><span>Từ ngày</span><input type="date" id="ttt-notice-from" value="' + noticeTodayIso + '"></label>' +
+            '<label class="ttt-notice-field"><span>Đến ngày</span><input type="date" id="ttt-notice-to" value="' + noticeEndIso + '"></label>' +
+          "</div>" +
+          '<div class="ttt-notice-grid">' +
+            '<label class="ttt-notice-field"><span>Đơn vị cài đặt</span><input type="text" id="ttt-notice-unit" value="' + esc(defaultNoticeUnit) + '" placeholder="Mã đơn vị"></label>' +
+            '<label class="ttt-ps-other-wrap ttt-notice-chk"><input type="checkbox" id="ttt-notice-expire-old" checked> <span>Tự tắt TB cũ (về n-1)</span></label>' +
+          "</div>" +
+        "</div>" +
+        '<div class="ttt-message" id="ttt-notice-message" role="status" aria-live="polite">Cài đặt 1 thông báo toàn tỉnh tại đơn vị ' + esc(defaultNoticeUnit) + ' (tự hiển thị trên 118 đơn vị) và tự vô hiệu lực các thông báo cũ đang chạy về ngày n-1.</div>' +
+        '<div class="ttt-pbar" data-pbar="notice" hidden><div class="ttt-pbar-fill"></div></div>' +
+        '<div class="ttt-progress-line" id="ttt-notice-progress" role="status" aria-live="polite"></div>' +
+        '<div class="ttt-notice-live" id="ttt-notice-live" hidden></div>' +
+        '<div class="ttt-notice-list-title">Thông báo đang hiệu lực trên 118 đơn vị</div>' +
+        '<div class="ttt-ps-results" id="ttt-notice-list" role="list" aria-label="Danh sách thông báo đang hiệu lực"></div>' +
+      "</section>";
+
     const railBtn = (group, icon, label, current) =>
       '<button type="button" class="ttt-rail-btn" data-module-group="' + group +
       '" aria-label="' + label + '" title="' + label + '"' +
@@ -3156,7 +3959,10 @@
           '" width="28" height="28" alt="Logo His L3 - VDH Tool">' : "") +
         railBtn("staff", ICONS.users, "Nhân viên", state.activeModule === "staff") +
         railBtn("drug", ICONS.pill, "Dược", state.activeModule === "drug") +
-        railBtn("yearend", ICONS.calendar, "Cuối năm", state.activeModule === "yearend") +
+        railBtn("yearend", ICONS.calendar, "Thêm GCS-GCT-GNO", state.activeModule === "yearend") +
+        railBtn("params", ICONS.sliders, "Tham số", state.activeModule === "params") +
+        railBtn("patientSearch", ICONS.search, "Tra cứu BN", state.activeModule === "patientSearch") +
+        railBtn("notice", ICONS.bell, "Thông báo", state.activeModule === "notice") +
         '<div class="ttt-rail-spacer"></div>' +
         '<button type="button" class="ttt-rail-btn" id="ttt-rail-tasks" aria-label="Nhiệm vụ" title="Nhiệm vụ" aria-expanded="false" aria-controls="ttt-drawer">' +
           ICONS.tasks + "<span>Nhiệm vụ</span>" +
@@ -3191,7 +3997,7 @@
                 "<span>Tải về</span></a>" +
             "</div>" +
           "</div>" +
-          staffSection + drugSection + yearEndSection +
+          staffSection + drugSection + yearEndSection + paramsSection + patientSearchSection + noticeSection +
         "</div>" +
         '<footer class="ttt-action-bar" aria-label="Hành động chính">' +
           '<div class="ttt-action-summary" id="ttt-action-summary" role="status" aria-live="polite"></div>' +
@@ -3200,24 +4006,37 @@
             '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-staff-start" disabled>' + ICONS.key + '<span>Reset mật khẩu</span></button>' +
           "</div>" +
           '<div class="ttt-action-group" id="ttt-action-drug" hidden>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-pause" disabled hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-pause-btn ttt-icon-label-btn" id="ttt-pause" disabled hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
             '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-add" disabled>' + ICONS.plus + '<span>Thêm tương tác</span></button>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-dmdc-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-dmdc-stop" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
+            '<button type="button" class="ttt-pause-btn ttt-icon-label-btn" id="ttt-dmdc-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-dmdc-stop" disabled hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
             '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-dmdc-add-one" hidden>' + ICONS.plus + '<span>Thêm thuốc này</span></button>' +
-            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-dmdc-start" disabled hidden>' + ICONS.plus + '<span>Thêm hàng loạt đã chọn</span></button>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ngoaidm-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ngoaidm-stop" hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-dmdc-start" disabled hidden>' + ICONS.plus + '<span>Thêm hàng loạt</span></button>' +
+            '<button type="button" class="ttt-pause-btn ttt-icon-label-btn" id="ttt-ngoaidm-pause" hidden>' + ICONS.pause + '<span>Tạm dừng</span></button>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ngoaidm-stop" disabled hidden>' + ICONS.stop + '<span>Dừng</span></button>' +
             '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-ngoaidm-start" disabled hidden>' + ICONS.plus + '<span>Thêm hàng loạt đã chọn</span></button>' +
           "</div>" +
           '<div class="ttt-action-group" id="ttt-action-yearend" hidden>' +
             '<button type="button" class="ttt-ghost-btn" id="ttt-yearend-back" hidden>‹ Quay lại</button>' +
-            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-yearend-pause" hidden>' + ICONS.pause + "<span>Tạm dừng</span></button>" +
+            '<button type="button" class="ttt-pause-btn ttt-icon-label-btn" id="ttt-yearend-pause" hidden>' + ICONS.pause + "<span>Tạm dừng</span></button>" +
             '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-yearend-stop" hidden>' + ICONS.stop + "<span>Dừng</span></button>" +
             '<button type="button" class="ttt-ghost-btn" id="ttt-yearend-retry" hidden>Chạy lại phần lỗi</button>' +
             '<button type="button" class="ttt-primary-btn" id="ttt-yearend-next">Tiếp tục ›</button>' +
             '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-yearend-start" disabled hidden>' + ICONS.book + "<span>Tạo quyển hàng loạt</span></button>" +
             '<button type="button" class="ttt-primary-btn" id="ttt-yearend-done" hidden>Xong</button>' +
+          "</div>" +
+          '<div class="ttt-action-group" id="ttt-action-params" hidden>' +
+            '<button type="button" class="ttt-pause-btn ttt-icon-label-btn" id="ttt-param-pause" hidden>' + ICONS.pause + "<span>Tạm dừng</span></button>" +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-param-stop" disabled>' + ICONS.stop + "<span>Dừng</span></button>" +
+            '<button type="button" class="ttt-ghost-btn ttt-param-rollback-btn" id="ttt-param-rollback" disabled title="Khôi phục giá trị cũ nếu có, chưa có thì đặt về 0">Rollback</button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-param-start" disabled>' + ICONS.sliders + "<span>Thêm / Sửa</span></button>" +
+          "</div>" +
+          '<div class="ttt-action-group" id="ttt-action-patientSearch" hidden>' +
+            '<button type="button" class="ttt-stop-btn ttt-icon-label-btn" id="ttt-ps-stop" disabled>' + ICONS.stop + "<span>Dừng</span></button>" +
+          "</div>" +
+          '<div class="ttt-action-group" id="ttt-action-notice" hidden>' +
+            '<button type="button" class="ttt-ghost-btn" id="ttt-notice-expire-btn" title="Đưa tất cả thông báo đang chạy về ngày n-1">Tắt TB cũ (n-1)</button>' +
+            '<button type="button" class="ttt-primary-btn ttt-icon-label-btn" id="ttt-notice-publish">' + ICONS.bell + "<span>Cập nhật thông báo</span></button>" +
           "</div>" +
         "</footer>" +
       "</div>" +
@@ -3373,6 +4192,10 @@
       updateDownload: panel.querySelector("#ttt-update-download"),
       themeToggle: panel.querySelector("#ttt-theme-toggle"),
       staffLoad: panel.querySelector("#ttt-staff-load"),
+      staffUnitSelect: panel.querySelector("#ttt-staff-unit-select"),
+      staffSwitchUnit: panel.querySelector("#ttt-staff-switch-unit"),
+      staffCustomPw: panel.querySelector("#ttt-staff-custom-pw"),
+      staffPwToggle: panel.querySelector("#ttt-staff-pw-toggle"),
       interactionReload: panel.querySelector("#ttt-interaction-reload"),
       apiCaptureCopy: panel.querySelector("#ttt-api-capture-copy"),
       apiCaptureFrame: panel.querySelector("#ttt-api-capture-frame"),
@@ -3427,6 +4250,58 @@
       yearEndDone: panel.querySelector("#ttt-yearend-done"),
       yearEndSummary: panel.querySelector("#ttt-yearend-summary"),
       yearEndTailDigits: panel.querySelector("#ttt-yearend-tail-digits"),
+      yeTypeGno: panel.querySelector("#ttt-ye-type-gno"),
+      yeTypeGcs: panel.querySelector("#ttt-ye-type-gcs"),
+      yeTypeGct: panel.querySelector("#ttt-ye-type-gct"),
+      yeGcsBox: panel.querySelector("#ttt-ye-gcs-box"),
+      yeGctBox: panel.querySelector("#ttt-ye-gct-box"),
+      yeGcsName: panel.querySelector("#ttt-ye-gcs-name"),
+      yeGcsStart: panel.querySelector("#ttt-ye-gcs-start"),
+      yeGcsEnd: panel.querySelector("#ttt-ye-gcs-end"),
+      yeGctName: panel.querySelector("#ttt-ye-gct-name"),
+      yeGctStart: panel.querySelector("#ttt-ye-gct-start"),
+      yeGctEnd: panel.querySelector("#ttt-ye-gct-end"),
+      psMessage: panel.querySelector("#ttt-ps-message"),
+      psQuery: panel.querySelector("#ttt-ps-query"),
+      psDays: panel.querySelector("#ttt-ps-days"),
+      psActiveOnly: panel.querySelector("#ttt-ps-active-only"),
+      psOtherOnly: panel.querySelector("#ttt-ps-other-only"),
+      psProgress: panel.querySelector("#ttt-ps-progress"),
+      psResults: panel.querySelector("#ttt-ps-results"),
+      psDetected: panel.querySelector("#ttt-ps-detected"),
+      psGo: panel.querySelector("#ttt-ps-go"),
+      psStop: panel.querySelector("#ttt-ps-stop"),
+      noticeScan: panel.querySelector("#ttt-notice-scan"),
+      noticeContent: panel.querySelector("#ttt-notice-content"),
+      noticeFrom: panel.querySelector("#ttt-notice-from"),
+      noticeTo: panel.querySelector("#ttt-notice-to"),
+      noticeUnit: panel.querySelector("#ttt-notice-unit"),
+      noticeExpireOld: panel.querySelector("#ttt-notice-expire-old"),
+      noticeMessage: panel.querySelector("#ttt-notice-message"),
+      noticeProgress: panel.querySelector("#ttt-notice-progress"),
+      noticeLive: panel.querySelector("#ttt-notice-live"),
+      noticeList: panel.querySelector("#ttt-notice-list"),
+      noticeExpireBtn: panel.querySelector("#ttt-notice-expire-btn"),
+      noticePublish: panel.querySelector("#ttt-notice-publish"),
+      paramMessage: panel.querySelector("#ttt-param-message"),
+      paramCode: panel.querySelector("#ttt-param-code"),
+      paramName: panel.querySelector("#ttt-param-name"),
+      paramValue: panel.querySelector("#ttt-param-value"),
+      paramSearch: panel.querySelector("#ttt-param-search"),
+      paramCheckAll: panel.querySelector("#ttt-param-check-all"),
+      paramSelectedInfo: panel.querySelector("#ttt-param-selected-info"),
+      paramUnits: panel.querySelector("#ttt-param-units"),
+      paramReloadUnits: panel.querySelector("#ttt-param-reload-units"),
+      paramExportBackup: panel.querySelector("#ttt-param-export-backup"),
+      paramImportBackup: panel.querySelector("#ttt-param-import-backup"),
+      paramLastTitle: panel.querySelector("#ttt-param-last-title"),
+      paramLastList: panel.querySelector("#ttt-param-last-list"),
+      paramProgress: panel.querySelector("#ttt-param-progress"),
+      paramLog: panel.querySelector("#ttt-param-log"),
+      paramStart: panel.querySelector("#ttt-param-start"),
+      paramRollback: panel.querySelector("#ttt-param-rollback"),
+      paramPause: panel.querySelector("#ttt-param-pause"),
+      paramStop: panel.querySelector("#ttt-param-stop"),
       auditList: panel.querySelector("#ttt-audit-list"),
       auditCount: panel.querySelector("#ttt-audit-count"),
       auditDetail: panel.querySelector("#ttt-audit-detail"),
@@ -3464,6 +4339,9 @@
         // kỳ (kể cả DM Dược vật tư khi Load DM) thì chỉ hiện section,
         // không kéo khỏi luồng đang chạy.
         const group = btn.getAttribute("data-module-group");
+        if (group === "patientSearch" || group === "notice") {
+          setActiveModule(group); return;
+        }
         if (group === "drug" &&
             ["catalog", "interaction", "dmdc", "ngoaidm", "manufacturer"]
               .includes(pageKind)) {
@@ -3534,7 +4412,96 @@
         if (runBtn) {
           const task = state.auditTasks.find(
             (t) => t.id === runBtn.getAttribute("data-rollback-run"));
-          if (task) rollbackYearEndTask(task).catch(() => {});
+          if (task) {
+            if (task.feature === "params") rollbackParamTask(task).catch(() => {});
+            else rollbackYearEndTask(task).catch(() => {});
+          }
+        }
+      });
+    }
+    if (els.paramReloadUnits) {
+      els.paramReloadUnits.addEventListener("click", () => {
+        loadParamUnitsList().catch(() => {});
+      });
+    }
+    if (els.paramSearch) {
+      els.paramSearch.addEventListener("input", () => renderParamUnits());
+    }
+    if (els.paramCode) {
+      els.paramCode.addEventListener("input", () => renderParamUnits());
+    }
+    if (els.paramCheckAll) {
+      els.paramCheckAll.addEventListener("change", () => {
+        state.paramSelected = applyYearEndCheckAll(
+          state.paramSelected, state.paramFiltered, els.paramCheckAll.checked);
+        renderParamUnits();
+      });
+    }
+    if (els.paramUnits) {
+      els.paramUnits.addEventListener("change", (e) => {
+        const cb = e.target && e.target.closest("[data-param-unit]");
+        if (!cb) return;
+        const ma = cb.getAttribute("data-param-unit");
+        if (cb.checked) state.paramSelected.add(ma);
+        else state.paramSelected.delete(ma);
+        renderParamUnits();
+      });
+    }
+    if (els.paramStart) {
+      els.paramStart.addEventListener("click", () => {
+        runParamUpsertAction().catch(() => {});
+      });
+    }
+    if (els.paramRollback) {
+      els.paramRollback.addEventListener("click", () => {
+        runParamRollbackAction().catch(() => {});
+      });
+    }
+    if (els.paramPause) {
+      els.paramPause.addEventListener("click", () => {
+        state.paramPaused = !state.paramPaused;
+        renderParamActionState();
+      });
+    }
+    if (els.paramStop) {
+      els.paramStop.addEventListener("click", () => {
+        state.paramStopped = true;
+        state.paramPaused = false;
+        renderParamActionState();
+      });
+    }
+    if (els.paramExportBackup) {
+      els.paramExportBackup.addEventListener("click", () => exportParamBackup());
+    }
+    if (els.paramImportBackup) {
+      els.paramImportBackup.addEventListener("change", async (e) => {
+        const file = e.target && e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const parsed = JSON.parse(await file.text());
+          const items = Array.isArray(parsed && parsed.items) ? parsed.items : [];
+          let loaded = 0;
+          for (const d of items) {
+            if (!d || !d.maThamSo || !d.dvtt) continue;
+            const code = String(d.maThamSo).trim();
+            if (!state.paramImportedHistory[code]) {
+              state.paramImportedHistory[code] = {};
+            }
+            state.paramImportedHistory[code][String(d.dvtt).trim()] = d;
+            loaded++;
+          }
+          if (els.paramMessage) {
+            els.paramMessage.textContent = "Đã nạp " + loaded +
+              " bản ghi backup Rollback từ " + file.name + ".";
+          }
+          renderParamUnits();
+        } catch (err) {
+          if (els.paramMessage) {
+            els.paramMessage.textContent = "File backup không hợp lệ: " +
+              (err && err.message ? err.message : String(err));
+          }
+        } finally {
+          e.target.value = "";
         }
       });
     }
@@ -3716,10 +4683,63 @@
       }
       loadYearEnd().catch(() => {});
     });
-    for (const field of [els.yearEndYear, els.yearEndTailDigits]
+    for (const field of [els.yearEndYear, els.yearEndTailDigits,
+      els.yeTypeGno, els.yeTypeGcs, els.yeTypeGct,
+      els.yeGcsName, els.yeGcsStart, els.yeGcsEnd,
+      els.yeGctName, els.yeGctStart, els.yeGctEnd]
       .filter(Boolean)) {
-      field.addEventListener("input", () => renderYearEndPreview());
-      field.addEventListener("change", () => renderYearEndPreview());
+      field.addEventListener("input", () => {
+        if (els.yeGcsBox && els.yeTypeGcs) els.yeGcsBox.hidden = !els.yeTypeGcs.checked;
+        if (els.yeGctBox && els.yeTypeGct) els.yeGctBox.hidden = !els.yeTypeGct.checked;
+        renderYearEndPreview();
+      });
+      field.addEventListener("change", () => {
+        if (els.yeGcsBox && els.yeTypeGcs) els.yeGcsBox.hidden = !els.yeTypeGcs.checked;
+        if (els.yeGctBox && els.yeTypeGct) els.yeGctBox.hidden = !els.yeTypeGct.checked;
+        renderYearEndPreview();
+      });
+    }
+    if (els.psGo) {
+      els.psGo.addEventListener("click", () => {
+        runPatientSearchFromPanel().catch(() => {});
+      });
+    }
+    if (els.psQuery) {
+      els.psQuery.addEventListener("input", () => {
+        updatePatientSearchDetectedHint();
+      });
+      els.psQuery.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runPatientSearchFromPanel().catch(() => {});
+        }
+      });
+    }
+    if (els.psActiveOnly) {
+      els.psActiveOnly.addEventListener("change", () => {
+        renderPatientSearchResults(state.psResults);
+      });
+    }
+    if (els.psStop) {
+      els.psStop.addEventListener("click", () => {
+        state.psStopped = true;
+        if (els.psStop) els.psStop.disabled = true;
+      });
+    }
+    if (els.noticeScan) {
+      els.noticeScan.addEventListener("click", () => {
+        scanNoticesFromPanel().catch(() => {});
+      });
+    }
+    if (els.noticeExpireBtn) {
+      els.noticeExpireBtn.addEventListener("click", () => {
+        expireAllNoticesFromPanel().catch(() => {});
+      });
+    }
+    if (els.noticePublish) {
+      els.noticePublish.addEventListener("click", () => {
+        publishNoticeFromPanel().catch(() => {});
+      });
     }
     els.yearEndSearch.addEventListener("input", () => {
       renderYearEndUnits();
@@ -3775,6 +4795,27 @@
       });
     }
     setDrugFunction(state.drugFunction);
+    if (els.staffUnitSelect) {
+      els.staffUnitSelect.addEventListener("change", () => {
+        if (els.staffSwitchUnit) {
+          els.staffSwitchUnit.disabled = !els.staffUnitSelect.value;
+        }
+        schedulePanelSnapshot();
+      });
+    }
+    if (els.staffSwitchUnit) {
+      els.staffSwitchUnit.addEventListener("click", () => {
+        switchStaffUnit().catch(() => {});
+      });
+    }
+    if (els.staffPwToggle && els.staffCustomPw) {
+      els.staffPwToggle.addEventListener("click", () => {
+        const show = els.staffCustomPw.type === "password";
+        els.staffCustomPw.type = show ? "text" : "password";
+        els.staffPwToggle.textContent = show ? "Ẩn" : "Hiện";
+        schedulePanelSnapshot();
+      });
+    }
     els.staffLoad.addEventListener("click", () => {
       if (pageKind !== "staff") {
         navigateToFeature("staff").catch(() => {}); return;
@@ -7021,6 +8062,64 @@
   // Admin chỉ check chọn và bấm Reset mật khẩu. Sau một lần xác nhận
   // phạm vi, addon tự chọn đúng dòng, bấm nút HIS, xác nhận hộp đúng
   // người và ghi nhật ký từng người; hộp lạ/lỗi/không phản hồi là dừng.
+  function renderStaffUnitSelect() {
+    if (!els.staffUnitSelect) return;
+    const prev = els.staffUnitSelect.value;
+    const units = paramAllUnits();
+    els.staffUnitSelect.innerHTML =
+      '<option value="">-- Chuyển đơn vị (' + units.length + ' ĐV) --</option>' +
+      units.map((u) => '<option value="' + esc(u.ma) + '">' +
+        esc(u.ma + " — " + u.ten) + "</option>").join("");
+    if (prev && units.some((u) => u.ma === prev)) {
+      els.staffUnitSelect.value = prev;
+    }
+    if (els.staffSwitchUnit) {
+      els.staffSwitchUnit.disabled = !els.staffUnitSelect.value;
+    }
+    schedulePanelSnapshot();
+  }
+  async function switchStaffUnit() {
+    const ma = els.staffUnitSelect ? els.staffUnitSelect.value.trim() : "";
+    if (!ma || state.staffRunning) return;
+    if (els.staffSwitchUnit) els.staffSwitchUnit.disabled = true;
+    setStaffMessage("Đang chuyển sang đơn vị " + ma + "…");
+    try {
+      await switchYearEndUnit(paramAuditFetch, window.location.origin, ma);
+      setStaffMessage("Đã chuyển đơn vị " + ma + ", đang tải lại DM - Nhân viên…");
+      saveNavState();
+      window.location.href = routeUrl(window.location.origin, "staff");
+    } catch (e) {
+      setStaffMessage("Chuyển đơn vị lỗi: " +
+        (e && e.message ? e.message : String(e)), true);
+      if (els.staffSwitchUnit) els.staffSwitchUnit.disabled = false;
+    }
+  }
+  async function changeStaffPasswordAfterReset(employee, customPw) {
+    const body = staffChangePasswordBody(employee.username, customPw);
+    const logged = await auditFetch("staff",
+      "API POST /web_his/doimatkhauthanhvien",
+      new URL("/web_his/doimatkhauthanhvien", window.location.href).href,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type":
+          "application/x-www-form-urlencoded; charset=UTF-8" },
+        body,
+      });
+    if (!logged.response.ok) {
+      throw Object.assign(
+        new Error("Reset xong nhưng đổi mật khẩu mới trả HTTP " +
+          logged.response.status), { skip: true });
+    }
+    const resp = String(logged.text || "").trim();
+    if (resp !== "0") {
+      throw Object.assign(
+        new Error("Reset xong nhưng đổi mật khẩu mới không thành công " +
+          "(HIS trả \"" + resp.slice(0, 40) + "\")"), { skip: true });
+    }
+    return true;
+  }
+
   async function resetStaff() {
     if (state.staffRunning || state.staffLoading || pageKind !== "staff") return;
     if (!isStaffPage()) {
@@ -7032,15 +8131,28 @@
       setStaffMessage("Chưa chọn nhân viên nào. Check chọn hoặc Check all rồi bấm Reset mật khẩu.", true);
       return;
     }
+    const customPw = els.staffCustomPw ? els.staffCustomPw.value : "";
+    if (customPw) {
+      const pwCheck = validateStaffCustomPassword(customPw);
+      if (!pwCheck.ok) {
+        setStaffMessage("Mật khẩu mới chưa đạt quy định HIS: " +
+          pwCheck.errors.join(", ") + ".", true);
+        return;
+      }
+    }
     const plan = planReset(rows);
-    const scope = "Reset mật khẩu cho " + rows.length +
+    const scope = (customPw
+      ? "Reset và ĐẶT MẬT KHẨU TÙY CHỈNH cho "
+      : "Reset mật khẩu cho ") + rows.length +
       " nhân viên đã chọn tại " + (state.unitName || "đơn vị") + "?" +
       (plan.admins.length ? " CẢNH BÁO: có " + plan.admins.length +
         " tài khoản quản trị: " +
         plan.admins.map((e) => e.name + " (" + e.username + ")").join(", ") + "." : "") +
       (plan.inactive.length ? " Trong đó " + plan.inactive.length +
         " người không active." : "") +
-      " Mật khẩu sau reset do HIS quy định, addon không biết/không lưu.";
+      (customPw
+        ? " Addon sẽ reset về mặc định rồi đổi ngay sang mật khẩu bạn đã nhập (không lưu mật khẩu)."
+        : " Mật khẩu sau reset do HIS quy định, addon không biết/không lưu.");
     if (!window.confirm(scope)) {
       setStaffMessage("Đã hủy, chưa reset người nào.");
       return;
@@ -7080,15 +8192,24 @@
             staffStopBatch = true;
             break;
           }
+          if (customPw) {
+            await changeStaffPasswordAfterReset(employee, customPw);
+          }
           ok++;
           recordRollbackItem("staff", {
             key: "staff-" + (employee.id || employee.username || ok),
             label: "[" + (employee.username || "") + "] [" +
-              (employee.name || "") + "] Reset mật khẩu" });
+              (employee.name || "") + "] " +
+              (customPw ? "Đặt mật khẩu mới" : "Reset mật khẩu") });
           updateRun("staff", { success: ok, failed: state.staffFailed,
             current: employee.username + " — " + employee.name });
           state.staffSelectedKeys.delete(employee.key);
-          staffLogLine(staffResetSuccessLogLine(employee));
+          if (customPw) {
+            staffLogLine("[" + (employee.username || "") + "] [" +
+              (employee.name || "") + "] Đặt mật khẩu mới thành công");
+          } else {
+            staffLogLine(staffResetSuccessLogLine(employee));
+          }
         } catch (e) {
           const msg = e && e.message ? e.message : String(e);
           if (e && e.skip) {
@@ -7230,10 +8351,15 @@
     }
   }
   function yearEndUnits() {
-    if (typeof YEAR_END_UNITS !== "undefined" &&
-        Array.isArray(YEAR_END_UNITS)) return YEAR_END_UNITS;
-    return Array.isArray(globalThis.YEAR_END_UNITS)
-      ? globalThis.YEAR_END_UNITS : [];
+    const stat = typeof YEAR_END_UNITS !== "undefined" &&
+      Array.isArray(YEAR_END_UNITS) ? YEAR_END_UNITS
+      : (Array.isArray(globalThis.YEAR_END_UNITS)
+        ? globalThis.YEAR_END_UNITS : []);
+    if (typeof mergeLiveAndStaticUnits === "function") {
+      return mergeLiveAndStaticUnits(state.paramUnits, stat,
+        { excludeProvincial: true });
+    }
+    return stat;
   }
   function yearEndTemplateInput() {
     // 0.79: Số chữ số phần đuôi chọn 5 hoặc 6, mặc định 6.
@@ -7291,6 +8417,31 @@
     renderYearEndPreview();
     renderChrome();
   }
+  function yearEndBookTypesInput() {
+    return {
+      gno: !els.yeTypeGno || els.yeTypeGno.checked,
+      gcs: Boolean(els.yeTypeGcs && els.yeTypeGcs.checked),
+      gct: Boolean(els.yeTypeGct && els.yeTypeGct.checked),
+    };
+  }
+  function yearEndGcsConfigInput() {
+    return {
+      tenQuyen: els.yeGcsName ? els.yeGcsName.value.trim() : "GiayChungSinh{nam}",
+      soBatDau: els.yeGcsStart ? els.yeGcsStart.value.trim() : "0000001",
+      soKetThuc: els.yeGcsEnd ? els.yeGcsEnd.value.trim() : "0099999",
+      soHienTai: els.yeGcsStart ? els.yeGcsStart.value.trim() : "0000001",
+      suspendOld: true,
+    };
+  }
+  function yearEndGctConfigInput() {
+    return {
+      tenQuyen: els.yeGctName ? els.yeGctName.value.trim() : "BaoTu{nam}",
+      soBatDau: els.yeGctStart ? els.yeGctStart.value.trim() : "0000001",
+      soKetThuc: els.yeGctEnd ? els.yeGctEnd.value.trim() : "0099999",
+      soHienTai: els.yeGctStart ? els.yeGctStart.value.trim() : "0000001",
+      suspendOld: true,
+    };
+  }
   // Xem trước: mẫu quyển + ví dụ áp cho đơn vị đã chọn đầu tiên (chưa
   // chọn thì ví dụ mã mẫu ghi rõ), ô nhập sai báo rõ từng ô.
   function renderYearEndPreview() {
@@ -7298,8 +8449,17 @@
     const units = yearEndUnits();
     const selected = selectedYearEndUnits(units, state.yearEndSelected);
     const validation = validateYearEndTemplate(yearEndTemplateInput());
+    const bookTypes = yearEndBookTypesInput();
+    const pickedLabels = [
+      bookTypes.gno ? "GNO" : "",
+      bookTypes.gcs ? "GCS" : "",
+      bookTypes.gct ? "GCT" : "",
+    ].filter(Boolean);
     const lines = [];
-    if (!validation.ok) {
+    if (!pickedLabels.length) {
+      if (els.yearEndAuto) els.yearEndAuto.textContent = "";
+      lines.push("Chưa chạy được: hãy tích chọn ít nhất 1 loại quyển (GNO, GCS hoặc GCT).");
+    } else if (!validation.ok) {
       if (els.yearEndAuto) els.yearEndAuto.textContent = "";
       lines.push("Chưa chạy được:");
       for (const e of validation.errors) lines.push("- " + e.message);
@@ -7308,20 +8468,46 @@
       const example = selected[0] || null;
       const exampleMa = example ? example.ma : state.yearEndOriginUnit;
       const applied = applyYearEndTemplate(t, exampleMa, t.targetYear);
-      if (els.yearEndAuto) {
-        els.yearEndAuto.textContent = "Quyển " + applied.tenQuyen +
-          " — Ký hiệu " + applied.kyHieu;
+      const autoParts = [];
+      if (bookTypes.gno) {
+        autoParts.push("Quyển " + applied.tenQuyen + " — Ký hiệu " + applied.kyHieu);
       }
-      lines.push("Sẽ chạy " + selected.length + "/" + units.length +
-        " đơn vị, năm đích " + t.targetYear + ".");
-      lines.push((example
-        ? "Ví dụ " + example.ma + " — " + example.ten + ": "
-        : "Ví dụ đơn vị gốc " + (exampleMa || "(chưa đọc được)") + ": ") +
-        applied.tenQuyen + " · " + applied.kyHieu + " · " +
-        applied.soChuSoSau + " chữ số đuôi · " + applied.soBatDau +
-        "–" + applied.soKetThuc + " · số hiện tại " +
-        applied.soHienTai + " · tham số 86237/869994 = " +
-        yearEndParamValue(exampleMa, t.targetYear) + ".");
+      if (bookTypes.gcs) {
+        const gcsCfg = yearEndGcsConfigInput();
+        const gcsName = (gcsCfg.tenQuyen || "GiayChungSinh{nam}")
+          .replace(/\{nam\}/gi, t.targetYear).replace(/\{ma\}/gi, exampleMa || "[mã]");
+        autoParts.push("GCS: " + gcsName + " (" + yePad7(gcsCfg.soBatDau) + "–" + yePad7(gcsCfg.soKetThuc) + ")");
+      }
+      if (bookTypes.gct) {
+        const gctCfg = yearEndGctConfigInput();
+        const gctName = (gctCfg.tenQuyen || "BaoTu{nam}")
+          .replace(/\{nam\}/gi, t.targetYear).replace(/\{ma\}/gi, exampleMa || "[mã]");
+        autoParts.push("GCT: " + gctName + " (" + yePad7(gctCfg.soBatDau) + "–" + yePad7(gctCfg.soKetThuc) + ")");
+      }
+      if (els.yearEndAuto) {
+        els.yearEndAuto.textContent = autoParts.join(" · ");
+      }
+      lines.push("Sẽ chạy [" + pickedLabels.join(" + ") + "] cho " +
+        selected.length + "/" + units.length + " đơn vị, năm đích " + t.targetYear + ".");
+      if (bookTypes.gno) {
+        lines.push((example
+          ? "Ví dụ " + example.ma + " — " + example.ten + ": "
+          : "Ví dụ đơn vị gốc " + (exampleMa || "(chưa đọc được)") + ": ") +
+          applied.tenQuyen + " · " + applied.kyHieu + " · " +
+          applied.soChuSoSau + " chữ số đuôi · " + applied.soBatDau +
+          "–" + applied.soKetThuc + " · tham số 86237/869994 = " +
+          yearEndParamValue(exampleMa, t.targetYear) + ".");
+      }
+      if (bookTypes.gcs) {
+        const gcsCfg = yearEndGcsConfigInput();
+        lines.push("GCS: " + (gcsCfg.tenQuyen || "GiayChungSinh{nam}").replace(/\{nam\}/gi, t.targetYear) +
+          " · " + yePad7(gcsCfg.soBatDau) + "–" + yePad7(gcsCfg.soKetThuc) + " (tự tạm ngưng quyển cũ nếu chưa khóa).");
+      }
+      if (bookTypes.gct) {
+        const gctCfg = yearEndGctConfigInput();
+        lines.push("GCT: " + (gctCfg.tenQuyen || "BaoTu{nam}").replace(/\{nam\}/gi, t.targetYear) +
+          " · " + yePad7(gctCfg.soBatDau) + "–" + yePad7(gctCfg.soKetThuc) + " (tự tạm ngưng quyển cũ).");
+      }
       if (!state.yearEndLoaded) {
         lines.push("Chưa đọc được đơn vị gốc: chưa chạy được, " +
           "bấm Tải lại sau khi Thiết lập sang đơn vị đã có quyển.");
@@ -7331,12 +8517,12 @@
       }
     }
     els.yearEndPreview.textContent = lines.join("\n");
-    els.yearEndStart.disabled = !validation.ok || !selected.length ||
+    els.yearEndStart.disabled = !pickedLabels.length || !validation.ok || !selected.length ||
       !state.yearEndLoaded || state.yearEndRunning ||
       state.yearEndLoading;
     els.yearEndStart.innerHTML = ICONS.book +
-      "<span>Tạo quyển hàng loạt" +
-      (selected.length ? " (" + selected.length + " đơn vị)" : "") +
+      "<span>Tạo " + (pickedLabels.join("-") || "quyển") +
+      (selected.length ? " (" + selected.length + " ĐV)" : "") +
       "</span>";
     return validation;
   }
@@ -7463,9 +8649,16 @@
     setYearEndMessage("Đang chạy " + selected.length +
       " đơn vị, xem nhật ký bên dưới…");
     try {
+      const bookTypes = yearEndBookTypesInput();
+      const gcsConfig = yearEndGcsConfigInput();
+      const gctConfig = yearEndGctConfigInput();
+      setProgressBar("yearend", 0, selected.length, "");
       const result = await runYearEndBulk({
         fetchFn: yearEndFetch, origin: window.location.origin,
+        originUnit: state.yearEndOriginUnit,
         units: selected, targetYear: t.targetYear, template: t,
+        bookTypes, gcsConfig, gctConfig,
+        allowAddMissingParams: true,
         today: yearEndTodayText(), log: yearEndLogLine,
         isPaused: () => state.yearEndPaused,
         isStopped: () => state.yearEndStopped,
@@ -7475,10 +8668,14 @@
             already: counts.already || 0, failed: counts.failed || 0,
             current: counts.current
               ? counts.current.ma + " — " + counts.current.ten : "" });
+          setProgressBar("yearend", counts.processed || 0, counts.total || selected.length,
+            counts.failed > 0 ? "err" : "");
           els.yearEndProgress.textContent =
             yearEndBulkProgressText(counts);
         },
       });
+      setProgressBar("yearend", result.processed || selected.length, result.total || selected.length,
+        result.failed > 0 ? "err" : "ok");
       state.yearEndLastResult = result;
       (result.results || []).filter((r) => r.status === "error")
         .forEach((r) => recordRunError("yearend", {
@@ -7541,6 +8738,415 @@
     }
   }
 
+  // ---------- Thanh tiến trình dùng chung ----------
+  function setProgressBar(feature, done, total, status) {
+    if (!els.panel) return;
+    const pct = total > 0
+      ? Math.min(100, Math.max(0, Math.round((done / total) * 100))) : 0;
+    els.panel.querySelectorAll('[data-pbar="' + feature + '"]').forEach((bar) => {
+      bar.hidden = !total;
+      const fill = bar.querySelector(".ttt-pbar-fill");
+      if (fill) {
+        fill.style.width = (status === "ok" || status === "err" ? 100 : pct) + "%";
+        fill.classList.toggle("ttt-pbar-ok", status === "ok");
+        fill.classList.toggle("ttt-pbar-err", status === "err");
+      }
+    });
+    schedulePanelSnapshot();
+  }
+
+  // ---------- Tra cứu BN đang khám liên đơn vị ----------
+  function detectCurrentUnitCodeForSearch() {
+    if (state.yearEndOriginUnit) return state.yearEndOriginUnit;
+    const headerText = (els.unit && els.unit.textContent) || readUnitName() || "";
+    const m = headerText.match(/\b(\d{5})\b/);
+    return m ? m[1] : "";
+  }
+  function setPatientSearchMessage(text, isErr) {
+    if (!els.psMessage) return;
+    els.psMessage.textContent = text;
+    els.psMessage.classList.toggle("ttt-err", Boolean(isErr));
+    schedulePanelSnapshot();
+  }
+  function renderPatientSearchResults(results) {
+    if (!els.psResults) return;
+    const activeOnly = Boolean(els.psActiveOnly && els.psActiveOnly.checked);
+    const list = activeOnly ? (results || []).filter((r) => r.dangKham) : (results || []);
+    if (!list.length) {
+      els.psResults.innerHTML = '<div class="ttt-ps-empty">' +
+        (activeOnly && results && results.length
+          ? "Không có lượt nào đang khám / nhập viện (bỏ tích \"Chỉ đang khám/nhập viện\" để xem " + results.length + " lượt đã khám)."
+          : "Không tìm thấy lượt tiếp nhận / đang khám nào khớp điều kiện trong khoảng ngày đã chọn.") +
+        "</div>";
+      schedulePanelSnapshot();
+      return;
+    }
+    const psStatusKey = (r) => {
+      const raw = String(r.trangThai || "")
+        .replace(/đ/g, "d").replace(/Đ/g, "D")
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      if (raw.includes("xuat vien") || raw.includes("ra vien")) return "xuatvien";
+      if (raw.includes("nhap vien") || raw.includes("dieu tri")) return "nhapvien";
+      if (raw.includes("cho kham")) return "chokham";
+      if (raw.includes("dang kham")) return "dangkham";
+      if (raw.includes("da kham")) return "dakham";
+      return r.dangKham ? "dangkham" : "dakham";
+    };
+    els.psResults.innerHTML = list.map((r) => {
+      const stKey = psStatusKey(r);
+      const badgeCls = "ttt-ps-badge ttt-ps-st-" + stKey;
+      const badgeText = r.trangThai ||
+        (stKey === "nhapvien" ? "Đang nhập viện"
+          : stKey === "chokham" ? "Chờ khám"
+          : stKey === "dangkham" ? "Đang khám"
+          : stKey === "xuatvien" ? "Xuất viện" : "Đã khám");
+      const typeCls = r.loaiKham === "Nội trú"
+        ? "ttt-ps-type ttt-ps-type-noitru"
+        : r.loaiKham === "BA Ngoại trú"
+          ? "ttt-ps-type ttt-ps-type-bant"
+          : "ttt-ps-type ttt-ps-type-ngoaitru";
+      const ids = [
+        r.maBenhNhan ? "Mã BN: " + r.maBenhNhan : "",
+        r.soBenhAn ? "Số BA: " + r.soBenhAn : "",
+        r.soTheBhyt ? "BHYT: " + r.soTheBhyt : "",
+        r.soCccd ? "CCCD: " + r.soCccd : "",
+      ].filter(Boolean).join(" · ");
+      const ngayVao = r.ngayTiepNhan || "—";
+      const ngayRa = r.ngayRa || (!r.dangKham ? ngayVao.slice(0, 10) : "");
+      const dateLine = r.dangKham
+        ? 'Ngày vào: <strong>' + esc(ngayVao) + ' —</strong>'
+        : 'Ngày vào: <strong>' + esc(ngayVao) + '</strong> · Ra viện: <strong>' + esc(ngayRa || "—") + '</strong>';
+      return '<div class="ttt-ps-card ttt-ps-card-' + stKey + '" role="listitem">' +
+        '<div class="ttt-ps-card-head">' +
+          '<span class="ttt-ps-name">' + esc(r.tenBenhNhan || "(Chưa rõ tên)") + "</span>" +
+          '<span class="' + typeCls + '">' + esc(r.loaiKham || "Ngoại trú") + "</span>" +
+          '<span class="' + badgeCls + '">' + esc(badgeText) + "</span>" +
+        "</div>" +
+        '<div class="ttt-ps-row">Đơn vị: <strong>' + esc(r.maDonVi) + " — " + esc(r.tenDonVi) + "</strong></div>" +
+        '<div class="ttt-ps-row">' + dateLine + "</div>" +
+        '<div class="ttt-ps-row">Phòng: <strong>' + esc(r.phong) + "</strong> · Khoa: <strong>" + esc(r.khoa) + "</strong></div>" +
+        (ids ? '<div class="ttt-ps-row">' + esc(ids) + "</div>" : "") +
+      "</div>";
+    }).join("");
+    schedulePanelSnapshot();
+  }
+  function updatePatientSearchDetectedHint() {
+    if (!els.psDetected || typeof detectPatientSearchType !== "function") return;
+    const q = els.psQuery ? els.psQuery.value : "";
+    const d = detectPatientSearchType(q);
+    state.psSearchType = d.type || "auto";
+    els.psDetected.textContent = d.type ? ("Tự nhận diện: " + d.label) : d.label;
+    els.psDetected.className = "ttt-ps-detected" + (d.type ? " ttt-ps-det-" + d.type : "");
+    schedulePanelSnapshot();
+  }
+  async function runPatientSearchFromPanel() {
+    if (state.psRunning) return;
+    const query = els.psQuery ? els.psQuery.value.trim() : "";
+    if (!query) {
+      setPatientSearchMessage("Vui lòng nhập Họ tên, Số CCCD (12 số) hoặc Mã thẻ BHYT (15/17 ký tự).", true);
+      return;
+    }
+    updatePatientSearchDetectedHint();
+    const detected = typeof detectPatientSearchType === "function"
+      ? detectPatientSearchType(query) : { type: "name", label: "Họ tên" };
+    const searchType = detected.type || "name";
+    const days = els.psDays ? Number(els.psDays.value) : 7;
+    const onlyOtherUnits = Boolean(els.psOtherOnly && els.psOtherOnly.checked);
+    const currentUnit = detectCurrentUnitCodeForSearch();
+    if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+      await loadParamUnitsList().catch(() => {});
+    }
+    const allUnits = (state.paramUnits && state.paramUnits.length)
+      ? state.paramUnits
+      : (typeof YEAR_END_UNITS !== "undefined" ? YEAR_END_UNITS : []);
+
+    state.psRunning = true;
+    state.psStopped = false;
+    state.psResults = [];
+    if (els.psGo) { els.psGo.disabled = true; els.psGo.textContent = "Đang tìm…"; }
+    if (els.psStop) els.psStop.disabled = false;
+    if (els.psResults) els.psResults.innerHTML = "";
+    setProgressBar("patientSearch", 5, 100, "");
+    setPatientSearchMessage("Đang tìm kiếm trên hệ thống HIS…");
+    if (els.psProgress) els.psProgress.textContent = "Đang khởi tạo tìm kiếm…";
+    try {
+      if (typeof searchPatientAcrossUnits !== "function") {
+        throw new Error("Chưa nạp module tra cứu bệnh nhân. Hãy tải lại tiện ích và F5 trang HIS.");
+      }
+      const res = await searchPatientAcrossUnits({
+        fetchFn: (url, opts) => window.fetch(url, opts),
+        origin: window.location.origin,
+        searchType,
+        query,
+        days,
+        currentUnit,
+        onlyOtherUnits,
+        units: allUnits,
+        isStopped: () => state.psStopped,
+        onProgress: (p) => {
+          if (!p) return;
+          if (p.phase === "lookup" && p.message) {
+            if (els.psProgress) els.psProgress.textContent = p.message;
+          } else if (p.phase === "history") {
+            setProgressBar("patientSearch", p.done, p.total || 1, "");
+            if (els.psProgress) {
+              els.psProgress.textContent = "Đang kiểm tra lịch sử khám " +
+                p.done + "/" + p.total + " BN (" + (p.unitsFound || 0) + " đơn vị)…";
+            }
+          } else if (p.phase === "units") {
+            setProgressBar("patientSearch", p.done, p.total || 1, "");
+            if (els.psProgress) {
+              els.psProgress.textContent = "Đang lấy chi tiết Phòng/Khoa tại " +
+                p.done + "/" + p.total + " đơn vị (tìm thấy " + (p.found || 0) + ")…";
+            }
+          } else if (p.phase === "scan") {
+            setProgressBar("patientSearch", p.done, p.total || 1, "");
+            if (els.psProgress) {
+              els.psProgress.textContent = "Đang quét qua " +
+                p.done + "/" + p.total + " đơn vị (tìm thấy " + (p.found || 0) + ")…";
+            }
+          }
+          schedulePanelSnapshot();
+        },
+      });
+      state.psResults = res.results || [];
+      setProgressBar("patientSearch", 1, 1, "ok");
+      renderPatientSearchResults(state.psResults);
+      const activeCount = state.psResults.filter((r) => r.dangKham).length;
+      const summary = (res.stopped ? "Đã dừng — " : "Hoàn tất — ") +
+        "Tìm thấy " + state.psResults.length + " lượt tiếp nhận" +
+        (activeCount ? " (" + activeCount + " đang khám / nhập viện)" : " (không có lượt đang khám)") +
+        (onlyOtherUnits && currentUnit ? " ngoài đơn vị " + currentUnit : "") + ".";
+      if (els.psProgress) els.psProgress.textContent = summary;
+      if (els.psMessage) {
+        els.psMessage.textContent = res.note || "";
+        els.psMessage.hidden = !res.note;
+        els.psMessage.classList.remove("ttt-err");
+      }
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setProgressBar("patientSearch", 1, 1, "err");
+      if (els.psProgress) els.psProgress.textContent = "Lỗi: " + msg;
+      setPatientSearchMessage(msg, true);
+    } finally {
+      state.psRunning = false;
+      if (els.psGo) { els.psGo.disabled = false; els.psGo.textContent = "Tìm"; }
+      if (els.psStop) els.psStop.disabled = true;
+      schedulePanelSnapshot();
+    }
+  }
+
+  // ---------- Thông báo toàn tỉnh (118 đơn vị) ----------
+  function setNoticeMessage(text, isErr) {
+    if (!els.noticeMessage) return;
+    els.noticeMessage.textContent = text;
+    els.noticeMessage.classList.toggle("ttt-err", Boolean(isErr));
+    schedulePanelSnapshot();
+  }
+  function renderNoticeList() {
+    if (els.noticeLive) {
+      if (state.noticeBanner) {
+        els.noticeLive.hidden = false;
+        els.noticeLive.innerHTML = "<strong>Banner đang chạy trên HIS:</strong> " + esc(state.noticeBanner);
+      } else {
+        els.noticeLive.hidden = true;
+      }
+    }
+    if (!els.noticeList) return;
+    const items = state.noticeActiveList || [];
+    if (!items.length) {
+      els.noticeList.innerHTML = '<div class="ttt-ps-empty">Hiện không có thông báo toàn tỉnh nào đang hiệu lực.</div>';
+      schedulePanelSnapshot();
+      return;
+    }
+    els.noticeList.innerHTML = items.map((n) =>
+      '<div class="ttt-ps-card ttt-ps-card-chokham" role="listitem">' +
+        '<div class="ttt-ps-card-head">' +
+          '<span class="ttt-ps-name">' + esc(n.dvtt) + " — " + esc(n.tenDonVi) + "</span>" +
+          '<span class="ttt-ps-badge ttt-ps-st-chokham">' + (n.toanTinh ? "Toàn tỉnh" : "Nội bộ") + " · ID " + esc(n.id) + "</span>" +
+        "</div>" +
+        '<div class="ttt-ps-row">Hiệu lực: <strong>' + esc(n.fromDate || "—") + " → " + esc(n.toDate || "—") + "</strong>" +
+          (n.author ? " · " + esc(n.author) : "") + "</div>" +
+        '<div class="ttt-ps-row">' + esc(n.content || "(Trống)") + "</div>" +
+      "</div>"
+    ).join("");
+    schedulePanelSnapshot();
+  }
+  function getNoticeUnits() {
+    return (state.paramUnits && state.paramUnits.length)
+      ? state.paramUnits
+      : (typeof YEAR_END_UNITS !== "undefined" ? YEAR_END_UNITS : []);
+  }
+  async function scanNoticesFromPanel() {
+    if (state.noticeRunning) return;
+    if (typeof scanActiveNoticesAcrossUnits !== "function") return;
+    if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+      await loadParamUnitsList().catch(() => {});
+    }
+    state.noticeRunning = true;
+    if (els.noticePublish) els.noticePublish.disabled = true;
+    if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = true;
+    setProgressBar("notice", 5, 100, "");
+    setNoticeMessage("Đang quét thông báo đang hiệu lực trên 118 đơn vị…");
+    try {
+      const targetUnit = (els.noticeUnit && els.noticeUnit.value.trim()) ||
+        (typeof NOTICE_DEFAULT_UNIT === "string" ? NOTICE_DEFAULT_UNIT : "");
+      const [scan, banner] = await Promise.all([
+        scanActiveNoticesAcrossUnits({
+          fetchFn: (u, o) => window.fetch(u, o),
+          origin: window.location.origin,
+          targetUnit,
+          units: getNoticeUnits(),
+          onProgress: (p) => {
+            setProgressBar("notice", p.done, p.total || 1, "");
+            if (els.noticeProgress) {
+              els.noticeProgress.textContent = "Đang quét " + p.done + "/" + p.total +
+                " đơn vị (thấy " + p.found + " TB đang hiệu lực)…";
+            }
+          },
+        }),
+        fetchLiveNoticeBanner((u, o) => window.fetch(u, o), window.location.origin, targetUnit),
+      ]);
+      state.noticeActiveList = scan.activeNotices || [];
+      state.noticeBanner = banner || "";
+      state.noticeLoaded = true;
+      setProgressBar("notice", 1, 1, "ok");
+      renderNoticeList();
+      const summary = "Đã quét " + scan.scannedUnits + " đơn vị: tìm thấy " +
+        state.noticeActiveList.length + " thông báo đang hiệu lực.";
+      if (els.noticeProgress) els.noticeProgress.textContent = summary;
+      setNoticeMessage(summary, false);
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setProgressBar("notice", 1, 1, "err");
+      setNoticeMessage("Lỗi quét thông báo: " + msg, true);
+    } finally {
+      state.noticeRunning = false;
+      if (els.noticePublish) els.noticePublish.disabled = false;
+      if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = false;
+      schedulePanelSnapshot();
+    }
+  }
+  async function expireAllNoticesFromPanel() {
+    if (state.noticeRunning) return;
+    if (!state.noticeLoaded) await scanNoticesFromPanel();
+    const list = state.noticeActiveList || [];
+    if (!list.length) {
+      setNoticeMessage("Không có thông báo đang hiệu lực nào để tắt.", false);
+      return;
+    }
+    const yesterday = typeof ntYesterdayIso === "function" ? ntYesterdayIso(new Date()) : "n-1";
+    if (!window.confirm("Vô hiệu lực " + list.length +
+      " thông báo đang chạy (đưa ngày kết thúc về " + yesterday + " và tắt Toàn tỉnh)?")) {
+      return;
+    }
+    state.noticeRunning = true;
+    if (els.noticePublish) els.noticePublish.disabled = true;
+    if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = true;
+    setProgressBar("notice", 0, list.length, "");
+    try {
+      let ok = 0;
+      let fail = 0;
+      for (let i = 0; i < list.length; i++) {
+        try {
+          await expireNotice({
+            fetchFn: (u, o) => window.fetch(u, o),
+            origin: window.location.origin,
+            notice: list[i],
+            now: new Date(),
+          });
+          ok++;
+        } catch (_) {
+          fail++;
+        }
+        setProgressBar("notice", i + 1, list.length, fail ? "err" : "");
+      }
+      addAudit({
+        feature: "notice", kind: "action",
+        label: "Tắt thông báo cũ (về " + yesterday + ")",
+        detail: "Thành công " + ok + "/" + list.length + (fail ? ", lỗi " + fail : ""),
+        ok: fail === 0,
+      });
+      state.noticeRunning = false;
+      await scanNoticesFromPanel();
+      setNoticeMessage("Đã vô hiệu lực " + ok + "/" + list.length + " thông báo cũ (về ngày " + yesterday + ").", fail > 0);
+    } finally {
+      state.noticeRunning = false;
+      if (els.noticePublish) els.noticePublish.disabled = false;
+      if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = false;
+      schedulePanelSnapshot();
+    }
+  }
+  async function publishNoticeFromPanel() {
+    if (state.noticeRunning) return;
+    const content = els.noticeContent ? els.noticeContent.value.trim() : "";
+    const fromDate = els.noticeFrom ? els.noticeFrom.value : "";
+    const toDate = els.noticeTo ? els.noticeTo.value : "";
+    const dvtt = (els.noticeUnit && els.noticeUnit.value.trim()) ||
+      (typeof NOTICE_DEFAULT_UNIT === "string" ? NOTICE_DEFAULT_UNIT : "");
+    const expireOld = Boolean(!els.noticeExpireOld || els.noticeExpireOld.checked);
+    if (!content) {
+      setNoticeMessage("Vui lòng nhập nội dung thông báo mới.", true);
+      return;
+    }
+    if (!window.confirm(
+      "Đăng thông báo toàn tỉnh (118 đơn vị) tại đơn vị " + dvtt +
+      " từ " + fromDate + " đến " + toDate +
+      (expireOld ? " và tự vô hiệu lực mọi thông báo cũ về ngày n-1?" : "?"))) {
+      return;
+    }
+    if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
+      await loadParamUnitsList().catch(() => {});
+    }
+    state.noticeRunning = true;
+    if (els.noticePublish) els.noticePublish.disabled = true;
+    if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = true;
+    setProgressBar("notice", 10, 100, "");
+    setNoticeMessage("Đang vô hiệu lực thông báo cũ và cập nhật thông báo mới tại " + dvtt + "…");
+    try {
+      const res = await publishGlobalNotice({
+        fetchFn: (u, o) => window.fetch(u, o),
+        origin: window.location.origin,
+        dvtt, content, fromDate, toDate,
+        expireExisting: expireOld,
+        units: getNoticeUnits(),
+        now: new Date(),
+        onProgress: (p) => {
+          setProgressBar("notice", p.done, p.total || 1, "");
+          if (els.noticeProgress) {
+            els.noticeProgress.textContent = "Đang quét TB cũ " + p.done + "/" + p.total + " đơn vị…";
+          }
+        },
+      });
+      addAudit({
+        feature: "notice", kind: "action",
+        label: (res.mode === "updated" ? "Ghi đè thông báo ID " + res.noticeId : "Thêm mới thông báo") +
+          " toàn tỉnh tại " + dvtt,
+        detail: "Đã tắt " + res.expired.length + " TB cũ · " + fromDate + " → " + toDate,
+        ok: true,
+      });
+      state.noticeRunning = false;
+      await scanNoticesFromPanel();
+      setNoticeMessage((res.mode === "updated"
+        ? "Đã ghi đè thông báo ID " + res.noticeId + " tại " + dvtt + " (không sinh thêm dòng mới)"
+        : "Đã thêm mới thông báo tại " + dvtt) +
+        " — hiệu lực toàn tỉnh 118 ĐV" +
+        (res.expired.length ? ", đã vô hiệu lực " + res.expired.length + " TB cũ về ngày n-1." : "."), false);
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      setProgressBar("notice", 1, 1, "err");
+      setNoticeMessage("Lỗi cập nhật thông báo: " + msg, true);
+    } finally {
+      state.noticeRunning = false;
+      if (els.noticePublish) els.noticePublish.disabled = false;
+      if (els.noticeExpireBtn) els.noticeExpireBtn.disabled = false;
+      schedulePanelSnapshot();
+    }
+  }
+
+  globalThis.__hisL3VdhToolReconnect = () => {
+    try { onSidepanelConnected(); } catch (_) {}
+  };
   // ---------- Khởi động ----------
   async function init() {
     // 0.62: tự động chỉ chạy khi Side Panel đang mở/kết nối; chưa mở
