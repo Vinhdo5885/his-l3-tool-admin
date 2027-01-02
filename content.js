@@ -1143,6 +1143,7 @@
         loadParamUnitsList().catch(() => {});
       }
     } else if (group === "patientSearch") {
+      renderPatientSearchUnitSelect();
       if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
         loadParamUnitsList().catch(() => {});
       }
@@ -3382,6 +3383,7 @@
       renderParamUnits();
       renderYearEndUnits();
       renderStaffUnitSelect();
+      renderPatientSearchUnitSelect();
     }
   }
   // Gom lịch sử oldValue gần nhất cho 1 Mã tham số từ chrome.storage.local
@@ -3897,6 +3899,12 @@
             '<button type="button" class="ttt-primary-btn ttt-ps-go-btn" id="ttt-ps-go">Tìm</button>' +
           "</div>" +
           '<div class="ttt-ps-detected" id="ttt-ps-detected">Tự nhận diện: Họ tên · CCCD (12 số) · BHYT (15/17 ký tự)</div>' +
+          '<div class="ttt-ps-unit-row">' +
+            '<label class="ttt-ps-unit-wrap"><span>Đơn vị:</span>' +
+              '<select id="ttt-ps-unit" aria-label="Chọn đơn vị tra cứu">' +
+                '<option value="">Tất cả đơn vị (toàn hệ thống)</option>' +
+              "</select></label>" +
+          "</div>" +
           '<div class="ttt-ps-opts">' +
             '<label class="ttt-ps-days-wrap"><span>Trong:</span>' +
               '<select id="ttt-ps-days" aria-label="Khoảng ngày tiếp nhận">' +
@@ -4263,6 +4271,7 @@
       yeGctEnd: panel.querySelector("#ttt-ye-gct-end"),
       psMessage: panel.querySelector("#ttt-ps-message"),
       psQuery: panel.querySelector("#ttt-ps-query"),
+      psUnit: panel.querySelector("#ttt-ps-unit"),
       psDays: panel.querySelector("#ttt-ps-days"),
       psActiveOnly: panel.querySelector("#ttt-ps-active-only"),
       psOtherOnly: panel.querySelector("#ttt-ps-other-only"),
@@ -8830,6 +8839,23 @@
     }).join("");
     schedulePanelSnapshot();
   }
+  function renderPatientSearchUnitSelect() {
+    if (!els.psUnit) return;
+    const prev = els.psUnit.value || "";
+    const units = (state.paramUnits && state.paramUnits.length)
+      ? state.paramUnits.filter((u) => String(u && u.ma || "").trim() && String(u.ma).trim() !== "1")
+      : (typeof YEAR_END_UNITS !== "undefined" ? YEAR_END_UNITS : []);
+    els.psUnit.innerHTML = '<option value="">Tất cả đơn vị (' + units.length + ' ĐV)</option>' +
+      units.map((u) => {
+        const ma = String(u.ma || "").trim();
+        const ten = String(u.ten || "").trim();
+        return '<option value="' + esc(ma) + '">' + esc(ma + (ten ? " — " + ten : "")) + "</option>";
+      }).join("");
+    if (prev && units.some((u) => String(u.ma || "").trim() === prev)) {
+      els.psUnit.value = prev;
+    }
+    schedulePanelSnapshot();
+  }
   function updatePatientSearchDetectedHint() {
     if (!els.psDetected || typeof detectPatientSearchType !== "function") return;
     const q = els.psQuery ? els.psQuery.value : "";
@@ -8851,7 +8877,8 @@
       ? detectPatientSearchType(query) : { type: "name", label: "Họ tên" };
     const searchType = detected.type || "name";
     const days = els.psDays ? Number(els.psDays.value) : 7;
-    const onlyOtherUnits = Boolean(els.psOtherOnly && els.psOtherOnly.checked);
+    const targetUnit = els.psUnit ? els.psUnit.value.trim() : "";
+    const onlyOtherUnits = !targetUnit && Boolean(els.psOtherOnly && els.psOtherOnly.checked);
     const currentUnit = detectCurrentUnitCodeForSearch();
     if (!state.paramUnitsLoaded && !state.paramUnitsLoading) {
       await loadParamUnitsList().catch(() => {});
@@ -8880,6 +8907,7 @@
         query,
         days,
         currentUnit,
+        targetUnit,
         onlyOtherUnits,
         units: allUnits,
         isStopped: () => state.psStopped,

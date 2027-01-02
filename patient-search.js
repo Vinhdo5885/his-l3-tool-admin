@@ -288,7 +288,8 @@ async function psEnrichVisitsByPatientIds(options) {
   const fromDate = options.fromDate;
   const toDate = options.toDate;
   const currentUnit = psText(options.currentUnit);
-  const onlyOtherUnits = Boolean(options.onlyOtherUnits);
+  const targetUnit = psText(options.targetUnit);
+  const onlyOtherUnits = Boolean(options.onlyOtherUnits) && !targetUnit;
   const unitNameMap = options.unitNameMap || new Map();
   const timeoutMs = options.timeoutMs;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : () => {};
@@ -314,6 +315,7 @@ async function psEnrichVisitsByPatientIds(options) {
       for (const h of psRowsOf(data)) {
         const dvtt = psText(h.DVTT);
         if (!dvtt) continue;
+        if (targetUnit && dvtt !== targetUnit) continue;
         if (onlyOtherUnits && currentUnit && dvtt === currentUnit) continue;
         if (!visitsByUnit.has(dvtt)) {
           visitsByUnit.set(dvtt, {
@@ -484,9 +486,13 @@ async function searchPatientAcrossUnits(options) {
     ? { fromDate: options.fromDate, toDate: options.toDate }
     : psDateRangeFromDays(options.days != null ? options.days : 7, options.now);
   const currentUnit = psText(options.currentUnit);
-  const onlyOtherUnits = Boolean(options.onlyOtherUnits);
-  const units = (options.units || []).filter((u) => psText(u && u.ma) && psText(u.ma) !== "1");
-  const unitNameMap = psBuildUnitNameMap(units);
+  const targetUnit = psText(options.targetUnit);
+  const onlyOtherUnits = Boolean(options.onlyOtherUnits) && !targetUnit;
+  const allUnits = (options.units || []).filter((u) => psText(u && u.ma) && psText(u.ma) !== "1");
+  const unitNameMap = psBuildUnitNameMap(allUnits);
+  const units = targetUnit
+    ? [allUnits.find((u) => psText(u.ma) === targetUnit) || { ma: targetUnit, ten: unitNameMap.get(targetUnit) || targetUnit }]
+    : allUnits;
   const timeoutMs = options.timeoutMs;
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : () => {};
   const isStopped = typeof options.isStopped === "function" ? options.isStopped : () => false;
@@ -508,7 +514,7 @@ async function searchPatientAcrossUnits(options) {
         patientNameHint: psText(patients[0].TEN_BENH_NHAN),
         bhytHint: bhytClean,
         fromDate: range.fromDate, toDate: range.toDate,
-        currentUnit, onlyOtherUnits, unitNameMap, timeoutMs, onProgress, isStopped,
+        currentUnit, targetUnit, onlyOtherUnits, unitNameMap, timeoutMs, onProgress, isStopped,
       });
     }
     // Dự phòng: nếu tra nhanh không ra lượt khám nào, quét trực tiếp toàn bộ 118 đơn vị

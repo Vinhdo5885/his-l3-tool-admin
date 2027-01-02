@@ -199,7 +199,7 @@
     tab: "ps",
     units: [],
     unitsLoaded: false,
-    psRunning: false, psStop: false, psResults: [], psStatus: "", psProg: 0,
+    psRunning: false, psStop: false, psResults: [], psStatus: "", psProg: 0, psUnit: "",
     ntRunning: false, ntStatus: "", ntScanned: [],
     stList: [], stSelected: new Set(), stRunning: false, stStatus: "", stLog: [],
     pmSelected: new Set(), pmRunning: false, pmStop: false, pmStatus: "", pmLog: [],
@@ -222,7 +222,7 @@
   $("#fab").addEventListener("click", () => {
     $("#sheet").classList.add("open");
     ensureUnits().then(() => {
-      if (state.tab === "param" || state.tab === "yearend" || state.tab === "staff") renderTab();
+      if (state.tab === "ps" || state.tab === "param" || state.tab === "yearend" || state.tab === "staff") renderTab();
     });
   });
   $("#btnClose").addEventListener("click", () => $("#sheet").classList.remove("open"));
@@ -260,11 +260,18 @@
 
   // ==================== 1. TRA CỨU BN ====================
   function renderPsTab(body) {
+    const psUnits = state.units.filter((u) => u.ma && u.ma !== "1");
+    const unitOpts = '<option value="">Tất cả đơn vị (' + (psUnits.length || "toàn hệ thống") + ')</option>' +
+      psUnits.map((u) => '<option value="' + esc(u.ma) + '"' + (state.psUnit === u.ma ? " selected" : "") + '>' + esc(u.ma + (u.ten ? " — " + u.ten : "")) + "</option>").join("");
     body.innerHTML = `
       <div class="card col">
         <label class="lbl">Nhập Họ tên, CCCD (12 số) hoặc Thẻ BHYT (15/17 ký tự)</label>
         <input type="text" id="psQuery" placeholder="VD: NGUYỄN VĂN A hoặc DN479..." autocomplete="off">
         <div id="psDetect" class="chip chip-blue" style="align-self:flex-start;">Tự nhận diện: Họ tên / CCCD / BHYT</div>
+        <div>
+          <label class="lbl">Đơn vị tra cứu</label>
+          <select id="psUnit">${unitOpts}</select>
+        </div>
         <div class="row">
           <div style="flex:1;">
             <label class="lbl">Khoảng ngày</label>
@@ -289,6 +296,7 @@
       <div id="psList"></div>
     `;
     const qEl = $("#psQuery");
+    $("#psUnit").addEventListener("change", () => { state.psUnit = $("#psUnit").value; });
     qEl.addEventListener("input", () => {
       const det = G.detectPatientSearchType(qEl.value);
       const map = { bhyt: "Thẻ BHYT", cccd: "CCCD / CMND", name: "Họ tên (chính xác)", empty: "Họ tên / CCCD / BHYT" };
@@ -336,13 +344,15 @@
       try {
         const units = await ensureUnits();
         const days = Number($("#psDays").value) || 30;
+        const targetUnit = ($("#psUnit") ? $("#psUnit").value : state.psUnit) || "";
+        state.psUnit = targetUnit;
         const onlyActive = $("#psOnlyActive").checked;
         const range = G.psDateRangeFromDays(days);
         const res = await G.searchPatientAcrossUnits({
           fetchFn: apiFetch, origin: ORIGIN,
           query: q, searchType: det.type,
           fromDate: range.fromDate, toDate: range.toDate,
-          units, onlyActive, onlyOtherUnits: false,
+          units, targetUnit, onlyActive, onlyOtherUnits: false,
           isStopped: () => state.psStop,
           onProgress: (p) => {
             const pct = p.total ? Math.round((p.done / p.total) * 100) : 10;
